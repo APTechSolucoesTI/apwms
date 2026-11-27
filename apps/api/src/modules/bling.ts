@@ -74,28 +74,36 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const clientId = query.state ? Buffer.from(query.state, 'base64').toString('utf8') : undefined;
     if (!clientId) throw new ApiError(400, 'invalid_state', 'Parâmetro de estado inválido.');
 
-    // Busca a integração temporária ou cria com os dados do state
+    // Busca a integração para recuperar o client_secret criptografado
     const existente = await r.db
       .selectFrom('integracao_bling')
       .selectAll()
       .where('empresa_id', '=', c.empresaId)
       .where('client_id', '=', clientId)
       .executeTakeFirst();
+    if (!existente || !existente.encrypted_refresh_token) {
+      throw new ApiError(400, 'integracao_nao_encontrada', 'Integração Bling não encontrada. Conecte novamente.');
+    }
+
+    const clientSecret = decryptSecret(existente.encrypted_refresh_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
 
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
-    // Troca o código por access_token
+    // Troca o código por access_token usando Basic Auth (client_id:client_secret no cabeçalho)
     const tokenUrl = new URL('https://www.bling.com.br/Api/v3/oauth/token');
     const params = new URLSearchParams();
     params.set('grant_type', 'authorization_code');
-    params.set('client_id', clientId);
-    params.set('client_secret', '');
     params.set('code', query.code);
     params.set('redirect_uri', redirectUri);
 
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+
     const tokenResponse = await fetch(tokenUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Authorization: `Basic ${basicAuth}`,
+      },
       body: params,
     });
 
