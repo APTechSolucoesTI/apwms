@@ -43,7 +43,7 @@ function IntegracaoPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">Configurações de Integrações</h1>
         <p className="text-sm text-muted-foreground">Configure os webhooks do Bling e do Mercado Livre.</p>
       </div>
@@ -92,7 +92,7 @@ function IntegracaoPage() {
               <ul className="space-y-3">
                 {webhooks.map((w) => (
                   <li key={w.id} className="p-3 rounded-lg border border-border bg-muted/50">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                       <div>
                         <div className="font-semibold text-sm">{w.provedor}</div>
                         <div className="text-xs text-muted-foreground truncate" title={w.url}>{w.url}</div>

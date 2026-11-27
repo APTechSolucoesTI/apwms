@@ -54,13 +54,13 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   app.get('/api/produtos', async (req) => {
     const c = requireEmpresa(req.ctx);
     const { page, pageSize, search } = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().default(20), search: z.string().optional() }).parse(req.query);
-    const base = r.db.selectFrom('produtos').selectAll().where('empresa_id', '=', c.empresaId);
+    const base = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
     const filtrado = search
       ? base.where((eb) => eb.or([eb('codigo', 'ilike', `%${search}%`), eb('nome', 'ilike', `%${search}%`)]))
       : base;
     const [items, total] = await Promise.all([
-      filtrado.orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
-      base.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirst(),
+      filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
+      filtrado.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirst(),
     ]);
     return { items, total: Number(total?.total ?? 0), page, pageSize };
   });

@@ -33,19 +33,19 @@ export function AppShell() {
   }
 
   return (
-    <div className="flex h-screen w-screen bg-background text-foreground">
+    <div className="flex h-dvh w-full bg-background text-foreground">
       <aside
         className={`flex shrink-0 flex-col border-r border-border bg-card transition-all duration-300 ${
-          sidebarOpen ? 'w-64' : 'w-16 overflow-hidden'
+          sidebarOpen ? 'w-14 lg:w-64' : 'w-14 overflow-hidden lg:w-16'
         }`}
       >
-        <div className="flex items-center gap-2 px-4 py-4 bg-muted border-b border-border">
+        <div className="flex items-center justify-center gap-2 border-b border-border bg-muted py-4 lg:justify-start lg:px-4">
           <div className="flex items-center gap-1">
             <div className="w-2 h-2 rounded-full bg-primary"></div>
             <div className="w-2 h-2 rounded-full bg-success"></div>
             <div className="w-2 h-2 rounded-full bg-warning"></div>
           </div>
-          {sidebarOpen && <span className="font-semibold tracking-tight">WMS Nadel</span>}
+          {sidebarOpen && <span className="hidden font-semibold tracking-tight lg:inline">WMS Nadel</span>}
         </div>
         <nav className="flex-1 px-2 py-4 space-y-1">
           {navigation.map((item) => {
@@ -53,35 +53,37 @@ export function AppShell() {
             return (
               <button
                 key={item.to}
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigate({ to: item.to })}
-                className={`flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm transition-colors ${
+                className={`flex min-h-11 w-full items-center justify-center gap-3 rounded-md text-sm transition-colors lg:min-h-9 lg:justify-start lg:px-3 ${
                   active
                     ? 'bg-accent text-accent-foreground'
                     : 'text-sidebar-foreground hover:bg-secondary hover:text-accent-foreground'
                 }`}
               >
                 <item.icon className="size-5" aria-hidden="true" />
-                {sidebarOpen && <span>{item.label}</span>}
+                {sidebarOpen && <span className="hidden lg:inline">{item.label}</span>}
               </button>
             );
           })}
         </nav>
-        <div className="p-3 border-t border-border">
+        <div className="border-t border-border px-1.5 py-3 lg:px-3">
           <Button
             variant="destructive"
             size="sm"
             onClick={signOut}
             disabled={signingOut}
             aria-label="Sair"
-            className="w-full flex items-center gap-2"
+            className="flex min-h-11 w-full items-center gap-2 px-0 lg:min-h-9 lg:px-3"
           >
             <LogOut className="size-4" aria-hidden="true" />
-            {sidebarOpen && <span>Sair</span>}
+            {sidebarOpen && <span className="hidden lg:inline">Sair</span>}
           </Button>
         </div>
       </aside>
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <header className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-border bg-card">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex shrink-0 items-center justify-between border-b border-border bg-card px-3 py-3 sm:px-6 sm:py-4">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -94,7 +96,7 @@ export function AppShell() {
             <button
               type="button"
               aria-label="Abrir menu"
-              className={`rounded-md p-2 text-sidebar-foreground hover:bg-secondary ${sidebarOpen ? 'lg:hidden' : ''}`}
+              className={`rounded-md p-2 text-sidebar-foreground hover:bg-secondary ${sidebarOpen ? 'hidden' : 'hidden lg:block'}`}
               onClick={() => setSidebarOpen(true)}
             >
               <Menu className="size-5" aria-hidden="true" />
@@ -105,7 +107,7 @@ export function AppShell() {
             <Button variant="outline" size="sm">Perfil</Button>
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto p-3 sm:p-6">
           <Outlet />
         </main>
       </div>

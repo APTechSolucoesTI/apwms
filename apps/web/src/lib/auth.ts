@@ -1,3 +1,5 @@
+import { api } from './api.js';
+
 export type Me = {
   id: string;
   nome: string;
@@ -8,8 +10,5 @@ export type Me = {
 
 export const meQuery = {
   queryKey: ['me'] as const,
-  queryFn: async () => {
-    const { api } = await import('./api.js');
-    return api<Me>('/auth/me');
-  },
+  queryFn: () => api<Me>('/auth/me'),
 };
