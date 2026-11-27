@@ -37,9 +37,12 @@ docs/
 
 ## Produção (Dokploy)
 
-- Use `docker compose up -d --build` com as variáveis de `.env` preenchidas.
-- O serviço `migrate` aplica as migrations antes da API subir.
-- O usuário cuida do commit, push e deploy no Dokploy.
+- Importe o repositório como **Docker Compose** e selecione `./docker-compose.yml`.
+- Configure `APP_URL` com a URL pública. Gere um `POSTGRES_PASSWORD` alfanumérico e duas chaves aleatórias de 32 bytes em base64 para `SESSION_SECRET` e `CREDENTIALS_ENCRYPTION_KEY`.
+- Para criar a conta administrativa no banco inicial, configure `SEED_ADMIN_EMAIL` e uma senha única com pelo menos 16 caracteres em `SEED_ADMIN_SENHA`. O seed não redefine a senha de contas existentes em produção.
+- O serviço `migrate` aplica as migrations, executa o seed quando configurado e precisa sair com código zero antes da API subir.
+- Aponte o domínio para o serviço `web`, na porta 80. Valide `/healthz` e `/api/health`.
+- Os valores de OAuth pertencem ao ambiente do Dokploy. A troca de códigos OAuth de Bling e Mercado Livre ainda está pendente no código.
 
 ## Etapas
 

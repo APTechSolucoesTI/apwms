@@ -13,7 +13,7 @@ export async function api<T>(
   path: string,
   options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const response = await fetch('/api' + path, {
+  const response = await fetch(path.startsWith('/api/') ? path : '/api' + path, {
     method: options.method ?? 'GET',
     credentials: 'same-origin',
     signal: options.signal,

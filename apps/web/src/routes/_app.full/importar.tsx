@@ -29,7 +29,7 @@ function ImportarPage() {
           <div className="flex flex-col gap-4">
             <p className="text-sm">
               A importação exige que a integração do Mercado Livre esteja configurada em
-              <a className="text-primary underline" href="/_app/settings/integracao">Configurações &gt; Integrações</a>.
+              <a className="text-primary underline" href="/settings/integracao">Configurações &gt; Integrações</a>.
             </p>
             <Button onClick={() => alert('Importação via API ML será implementada na próxima etapa.')}>
               Importar remessas

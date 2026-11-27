@@ -14,6 +14,12 @@ const loginSchema = z.object({
 export { hashPassword };
 
 export function registerAuth(app: FastifyInstance, r: Resources) {
+  const cookieOptions = {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: new URL(r.env.APP_URL).protocol === 'https:',
+  } as const;
   app.post('/api/auth/login', async (req, reply) => {
     const body = loginSchema.parse(req.body);
     const usuario = await r.db
@@ -34,12 +40,15 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
     if (!empresaId) throw new ApiError(409, 'no_empresa', 'Usuário sem empresa vinculada.');
 
     const token = await createSession(r.db, usuario.id, empresaId, 30);
-    reply.header('Set-Cookie', `wms_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`);
+    reply.setCookie('wms_session', token, { ...cookieOptions, maxAge: 2_592_000 });
     return { id: usuario.id, nome: usuario.nome, email: usuario.email, papel: usuario.papel, empresa_id: empresaId };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    reply.header('Set-Cookie', 'wms_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+    if (req.ctx?.sessionHash) {
+      await r.db.deleteFrom('sessoes').where('token_hash', '=', req.ctx.sessionHash).execute();
+    }
+    reply.clearCookie('wms_session', cookieOptions);
     return { success: true };
   });
 

@@ -11,6 +11,13 @@ x-server-env: &server-env
   API_PORT: 3001
   STORAGE_DIR: /data/storage
   MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+  BLING_CLIENT_ID: ${BLING_CLIENT_ID:-}
+  BLING_CLIENT_SECRET: ${BLING_CLIENT_SECRET:-}
+  BLING_REDIRECT_URI: ${BLING_REDIRECT_URI:-}
+  ML_CLIENT_ID: ${ML_CLIENT_ID:-}
+  ML_CLIENT_SECRET: ${ML_CLIENT_SECRET:-}
+  ML_REDIRECT_URI: ${ML_REDIRECT_URI:-}
+  WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-}
 services:
   postgres:
     image: postgres:17-alpine
@@ -43,8 +50,19 @@ services:
   migrate:
     image: ${WMS_API_IMAGE:-wms-api:local}
     build: { context: ., dockerfile: apps/api/Dockerfile }
-    command: [node, dist/migrate.js]
-    environment: *server-env
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -n "$$SEED_ADMIN_SENHA" ]; then
+          exec node node_modules/@wms/db/dist/seed.js
+        else
+          exec node "$$(readlink -f node_modules/@wms/db/dist/migrate.js)"
+        fi
+    environment:
+      <<: *server-env
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@nadel.local}
+      SEED_ADMIN_SENHA: ${SEED_ADMIN_SENHA:-}
     depends_on:
       postgres: { condition: service_healthy }
     restart: 'no'

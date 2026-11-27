@@ -1,11 +1,12 @@
-import { createFileRoute, redirect } from '@tanstack/react-router';
+import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { ApiError, api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardFooter, CardHeader } from '@/components/ui/card';
 
 const schema = z.object({
   email: z.string().email('Informe um e-mail válido.'),
@@ -17,49 +18,56 @@ export const Route = createFileRoute('/login')({
 });
 
 function LoginPage() {
+  const navigate = useNavigate();
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: { email: '', senha: '' },
   });
+  const { errors, isSubmitting } = form.formState;
 
   async function onSubmit(values: z.infer<typeof schema>) {
     try {
-      await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(values),
-        credentials: 'same-origin',
-      });
-      window.location.replace('/_app/dashboard');
-    } catch {
-      form.setError('senha', { message: 'E-mail ou senha inválidos.' });
+      await api('/auth/login', { method: 'POST', body: values });
+      await navigate({ to: '/dashboard', replace: true });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        form.setError('senha', { message: 'E-mail ou senha inválidos.' }, { shouldFocus: true });
+      } else {
+        form.setError('root', { message: 'Não foi possível entrar. Tente novamente.' });
+      }
     }
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <main className="flex min-h-screen items-center justify-center bg-background px-4">
       <Card className="w-full max-w-md shadow-card">
         <CardHeader>
-          <CardTitle>WMS Nadel</CardTitle>
+          <h1 className="text-2xl font-semibold tracking-tight">WMS Nadel</h1>
           <CardDescription>Separação e envio Full — Mercado Livre</CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-3">
-            <Label>E-mail</Label>
-            <Input {...form.register('email')} placeholder="seu@email.com" />
-            <Label>Senha</Label>
-            <Input {...form.register('senha')} type="password" />
-            <p className="text-xs text-muted-foreground">
-              Exemplo: admin / admin123 (usuário padrão de desenvolvimento).
-            </p>
-          </form>
-        </CardContent>
-        <CardFooter>
-          <Button type="submit" className="w-full" disabled={!form.formState.isValid}>
-            Entrar
-          </Button>
-        </CardFooter>
+        <form noValidate onSubmit={form.handleSubmit(onSubmit)}>
+          <CardContent className="space-y-3">
+            <div className="space-y-1">
+              <Label htmlFor="email">E-mail</Label>
+              <Input id="email" type="email" autoComplete="username" required {...form.register('email')}
+                aria-invalid={!!errors.email} aria-describedby={errors.email ? 'email-error' : undefined} />
+              {errors.email && <p id="email-error" className="text-sm text-danger-fg" role="alert">{errors.email.message}</p>}
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="senha">Senha</Label>
+              <Input id="senha" type="password" autoComplete="current-password" required {...form.register('senha')}
+                aria-invalid={!!errors.senha} aria-describedby={errors.senha ? 'senha-error' : undefined} />
+              {errors.senha && <p id="senha-error" className="text-sm text-danger-fg" role="alert">{errors.senha.message}</p>}
+            </div>
+            {errors.root && <p className="text-sm text-danger-fg" role="alert">{errors.root.message}</p>}
+          </CardContent>
+          <CardFooter>
+            <Button type="submit" className="min-h-11 w-full" disabled={isSubmitting}>
+              {isSubmitting ? 'Entrando…' : 'Entrar'}
+            </Button>
+          </CardFooter>
+        </form>
       </Card>
-    </div>
+    </main>
   );
 }

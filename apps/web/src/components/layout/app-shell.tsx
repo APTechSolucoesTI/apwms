@@ -1,5 +1,7 @@
 import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useState } from 'react';
+import { toast } from 'sonner';
+import { api } from '@/lib/api';
 import { LayoutDashboard, Package, CheckCircle2, Bell, Settings, LogOut, Menu, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -16,6 +18,19 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const navigate = useNavigate();
   const location = useLocation();
+  const [signingOut, setSigningOut] = useState(false);
+
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      await api('/auth/logout', { method: 'POST' });
+      await navigate({ to: '/login', replace: true });
+    } catch {
+      toast.error('Não foi possível sair. Tente novamente.');
+    } finally {
+      setSigningOut(false);
+    }
+  }
 
   return (
     <div className="flex h-screen w-screen bg-background text-foreground">
@@ -55,7 +70,9 @@ export function AppShell() {
           <Button
             variant="destructive"
             size="sm"
-            onClick={() => navigate({ to: '/login' })}
+            onClick={signOut}
+            disabled={signingOut}
+            aria-label="Sair"
             className="w-full flex items-center gap-2"
           >
             <LogOut className="size-4" aria-hidden="true" />

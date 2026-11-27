@@ -9,6 +9,8 @@ const key = z
     'A chave precisa decodificar para 32 bytes.',
   );
 
+const optionalUrl = z.preprocess((value) => (value === '' ? undefined : value), z.url().optional());
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   APP_URL: z.url(),
@@ -23,11 +25,11 @@ export const envSchema = z.object({
   MAX_UPLOAD_MB: z.coerce.number().min(1).max(25).default(25),
   BLING_CLIENT_ID: z.string().default(''),
   BLING_CLIENT_SECRET: z.string().default(''),
-  BLING_REDIRECT_URI: z.string().url().optional(),
+  BLING_REDIRECT_URI: optionalUrl,
   ML_CLIENT_ID: z.string().default(''),
   ML_CLIENT_SECRET: z.string().default(''),
-  ML_REDIRECT_URI: z.string().url().optional(),
-  WEBHOOK_BASE_URL: z.string().url().optional(),
+  ML_REDIRECT_URI: optionalUrl,
+  WEBHOOK_BASE_URL: optionalUrl,
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;

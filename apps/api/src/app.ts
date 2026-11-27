@@ -10,7 +10,6 @@ import { ApiError, type RequestContext } from './authz/context.js';
 import { createDb } from '@wms/db';
 import { Redis } from 'ioredis';
 import { createQueues } from '@wms/db';
-import type { Resources } from './modules/resources.js';
 import { registerBling } from './modules/bling.js';
 import { registerMl } from './modules/ml.js';
 import { registerWebhooks } from './modules/webhooks.js';
@@ -52,9 +51,6 @@ export async function buildApp(config: ApiEnv = readEnv()) {
   await app.register(cookie, { secret: config.SESSION_SECRET });
   await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
 
-  // Anexa recursos ao request para uso nos módulos.
-  app.decorateRequest('resources', r as any);
-
   // Contexto de sessão (simplificado; preenchido nas rotas autenticadas).
   app.addHook('preHandler', async (req) => {
     req.ctx = null;
@@ -84,7 +80,6 @@ export async function buildApp(config: ApiEnv = readEnv()) {
 
 declare module 'fastify' {
   interface FastifyRequest {
-    resources: Resources;
     ctx: RequestContext | null;
   }
 }
