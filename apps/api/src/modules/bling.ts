@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAdmin, requireEmpresa, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
-import { decryptSecret } from '@wms/db';
+import { decryptSecret, encryptSecret } from '@wms/db';
 
 const connectSchema = z.object({
   client_id: z.string().min(1),
@@ -24,18 +24,174 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const c = requireAdmin(req.ctx);
     const b = connectSchema.parse(req.body);
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
+
+    // Salva o client_secret criptografado associado ao client_id para usar no callback
+    const agora = new Date();
+    const existente = await r.db
+      .selectFrom('integracao_bling')
+      .selectAll()
+      .where('empresa_id', '=', c.empresaId)
+      .where('client_id', '=', b.client_id)
+      .executeTakeFirst();
+
+    if (existente) {
+      await r.db
+        .updateTable('integracao_bling')
+        .set({
+          encrypted_refresh_token: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          atualizado_em: agora,
+        })
+        .where('id', '=', existente.id)
+        .execute();
+    } else {
+      await r.db
+        .insertInto('integracao_bling')
+        .values({
+          empresa_id: c.empresaId,
+          client_id: b.client_id,
+          encrypted_refresh_token: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          conectado_em: agora,
+          atualizado_em: agora,
+        })
+        .execute();
+    }
+
+    // Passa o client_id como state (base64) para o callback saber qual integração atualizar
+    const state = Buffer.from(b.client_id).toString('base64');
+
     const url = new URL('https://www.bling.com.br/Api/v3/oauth/authorize');
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', b.client_id);
     url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('state', state);
     return { authorizeUrl: url.toString(), redirectUri };
   });
 
   app.get('/api/integrations/bling/callback', async (req) => {
     const c = requireEmpresa(req.ctx);
     const query = z.object({ code: z.string(), state: z.string().optional() }).parse(req.query);
-    // TODO: trocar código por token (POST /oauth/token) e gravar criptografado em integracao_bling
-    throw new ApiError(501, 'not_implemented', 'Troca de código Bling ainda não implementada.');
+
+    const clientId = query.state ? Buffer.from(query.state, 'base64').toString('utf8') : undefined;
+    if (!clientId) throw new ApiError(400, 'invalid_state', 'Parâmetro de estado inválido.');
+
+    // Busca a integração temporária ou cria com os dados do state
+    const existente = await r.db
+      .selectFrom('integracao_bling')
+      .selectAll()
+      .where('empresa_id', '=', c.empresaId)
+      .where('client_id', '=', clientId)
+      .executeTakeFirst();
+
+    const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
+
+    // Troca o código por access_token
+    const tokenUrl = new URL('https://www.bling.com.br/Api/v3/oauth/token');
+    const params = new URLSearchParams();
+    params.set('grant_type', 'authorization_code');
+    params.set('client_id', clientId);
+    params.set('client_secret', '');
+    params.set('code', query.code);
+    params.set('redirect_uri', redirectUri);
+
+    const tokenResponse = await fetch(tokenUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params,
+    });
+
+    if (!tokenResponse.ok) {
+      const errorText = await tokenResponse.text();
+      throw new ApiError(400, 'oauth_error', `Erro ao trocar código por token: ${errorText}`);
+    }
+
+    const tokenData = (await tokenResponse.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    const accessToken: string = tokenData.access_token ?? '';
+    const refreshToken: string | null = tokenData.refresh_token ?? null;
+    const expiresIn: number | null = tokenData.expires_in ?? null;
+
+    if (!accessToken) throw new ApiError(400, 'oauth_error', 'Access token não retornado pelo Bling.');
+
+    // Busca dados básicos da empresa no Bling para armazenar company_id
+    let empresaBlingId: string | null = null;
+    try {
+      const empresaBling = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      });
+      if (empresaBling.ok) {
+        const empresaJson = (await empresaBling.json()) as { data?: { id?: string }; id?: string };
+        empresaBlingId = String(empresaJson.data?.id ?? empresaJson.id ?? '');
+      }
+    } catch {
+      // Ignora falha ao buscar empresa, continua sem company_id
+    }
+
+    const agora = new Date();
+    const conectado_em = expiresIn ? new Date(Date.now() + expiresIn * 1000) : agora;
+
+    if (existente) {
+      await r.db
+        .updateTable('integracao_bling')
+        .set({
+          encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          encrypted_refresh_token: refreshToken ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY) : null,
+          empresa_bling_id: empresaBlingId ?? null,
+          conectado_em,
+          atualizado_em: agora,
+        })
+        .where('id', '=', existente.id)
+        .execute();
+    } else {
+      await r.db
+        .insertInto('integracao_bling')
+        .values({
+          empresa_id: c.empresaId,
+          client_id: clientId,
+          encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          encrypted_refresh_token: refreshToken ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY) : null,
+          empresa_bling_id: empresaBlingId ?? null,
+          conectado_em,
+          atualizado_em: agora,
+        })
+        .execute();
+    }
+
+    await r.db.insertInto('auditoria').values({
+      empresa_id: c.empresaId,
+      usuario_id: c.userId,
+      acao: 'bling.integracao.conectada',
+      entidade_tipo: 'integracao',
+      metadados: { client_id: clientId, empresa_bling_id: empresaBlingId ?? null },
+    }).execute();
+
+    // Dispara sincronização automática de produtos, estoque, estrutura e anúncios
+    const job = await r.queues['wms-sync-bling'].add(
+      'sync',
+      { empresaId: c.empresaId },
+      { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+    );
+
+    return new Response(
+      `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Bling conectado</title></head>
+<body>
+  <h2>✅ Bling conectado com sucesso!</h2>
+  <p>A sincronização de produtos, kits, estoque e anúncios Mercado Livre foi iniciada automaticamente.</p>
+  <p>Job de sincronização: <code>${job.id}</code></p>
+  <script>
+    setTimeout(() => { window.close(); }, 3000);
+  </script>
+</body>
+</html>`,
+      {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      },
+    );
   });
 
   app.post('/api/integrations/bling/sync', async (req) => {
