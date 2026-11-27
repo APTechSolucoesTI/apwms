@@ -1,0 +1,95 @@
+name: wms-nadel
+x-server-env: &server-env
+  NODE_ENV: production
+  TZ: ${TZ:-America/Sao_Paulo}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  APP_URL: ${APP_URL:?Configure APP_URL}
+  DATABASE_URL: postgres://${POSTGRES_USER:-wms}:${POSTGRES_PASSWORD:?Configure POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wms}
+  REDIS_URL: redis://redis:6379/0
+  SESSION_SECRET: ${SESSION_SECRET:?Configure SESSION_SECRET}
+  CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:?Configure CREDENTIALS_ENCRYPTION_KEY}
+  API_PORT: 3001
+  STORAGE_DIR: /data/storage
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+services:
+  postgres:
+    image: postgres:17-alpine
+    user: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wms}
+      POSTGRES_USER: ${POSTGRES_USER:-wms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Configure POSTGRES_PASSWORD}
+      TZ: ${TZ:-America/Sao_Paulo}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    expose: ['5432']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    user: redis
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes', --maxmemory-policy, noeviction]
+    volumes: [redisdata:/data]
+    expose: ['6379']
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  migrate:
+    image: ${WMS_API_IMAGE:-wms-api:local}
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: [node, dist/migrate.js]
+    environment: *server-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: 'no'
+  api:
+    image: ${WMS_API_IMAGE:-wms-api:local}
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    environment: *server-env
+    volumes: [storage:/data/storage]
+    expose: ['3001']
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok||(await r.json()).status!=='ok')process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+  worker:
+    image: ${WMS_WORKER_IMAGE:-wms-worker:local}
+    build: { context: ., dockerfile: apps/worker/Dockerfile }
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    environment: *server-env
+    volumes: [storage:/data/storage]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+  web:
+    image: ${WMS_WEB_IMAGE:-wms-web:local}
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    restart: unless-stopped
+    expose: ['80']
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1/healthz]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+volumes:
+  pgdata:
+  redisdata:
+  storage:

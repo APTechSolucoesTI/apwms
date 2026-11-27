@@ -1,0 +1,135 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { requireAdmin, requireEmpresa, ApiError } from '../authz/context.js';
+import type { Resources } from './resources.js';
+import { decryptSecret } from '@wms/db';
+
+const connectSchema = z.object({
+  client_id: z.string().min(1),
+  client_secret: z.string().min(1),
+});
+
+export function registerBling(app: FastifyInstance, r: Resources) {
+  app.get('/api/integrations/bling', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const row = await r.db
+      .selectFrom('integracao_bling')
+      .select(['id', 'client_id', 'conectado_em', 'atualizado_em', 'escopos'])
+      .where('empresa_id', '=', c.empresaId)
+      .executeTakeFirst();
+    return { conectado: !!row, integracao: row };
+  });
+
+  app.post('/api/integrations/bling/connect', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const b = connectSchema.parse(req.body);
+    const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
+    const url = new URL('https://www.bling.com.br/Api/v3/oauth/authorize');
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', b.client_id);
+    url.searchParams.set('redirect_uri', redirectUri);
+    return { authorizeUrl: url.toString(), redirectUri };
+  });
+
+  app.get('/api/integrations/bling/callback', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const query = z.object({ code: z.string(), state: z.string().optional() }).parse(req.query);
+    // TODO: trocar código por token (POST /oauth/token) e gravar criptografado em integracao_bling
+    throw new ApiError(501, 'not_implemented', 'Troca de código Bling ainda não implementada.');
+  });
+
+  app.post('/api/integrations/bling/sync', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const job = await r.queues['wms-sync-bling'].add('sync', { empresaId: c.empresaId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    await r.db.insertInto('auditoria').values({
+      empresa_id: c.empresaId,
+      usuario_id: c.userId,
+      acao: 'bling.sync.solicitado',
+      entidade_tipo: 'integracao',
+      metadados: { job_id: job.id ?? null },
+    }).execute();
+    return { ok: true, jobId: job.id ?? null };
+  });
+
+  app.get('/api/produtos', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { page, pageSize, search } = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().default(20), search: z.string().optional() }).parse(req.query);
+    const base = r.db.selectFrom('produtos').selectAll().where('empresa_id', '=', c.empresaId);
+    const filtrado = search
+      ? base.where((eb) => eb.or([eb('codigo', 'ilike', `%${search}%`), eb('nome', 'ilike', `%${search}%`)]))
+      : base;
+    const [items, total] = await Promise.all([
+      filtrado.orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
+      base.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirst(),
+    ]);
+    return { items, total: Number(total?.total ?? 0), page, pageSize };
+  });
+
+  app.get('/api/produtos/:id', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const produto = await r.db
+      .selectFrom('produtos')
+      .selectAll()
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .executeTakeFirst();
+    if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+    return produto;
+  });
+
+  app.patch('/api/produtos/:id', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z
+      .object({
+        localizacao_wms: z.string().trim().max(120).optional(),
+        modo_separacao: z.enum(['unidade', 'kit', 'medida']).optional(),
+        orientacao_medida: z.string().trim().max(500).optional(),
+        nome: z.string().trim().min(1).max(200).optional(),
+        codigo: z.string().trim().min(1).max(100).optional(),
+        gtin: z.string().trim().max(50).optional(),
+        unidade: z.string().trim().max(20).optional(),
+      })
+      .parse(req.body);
+    const atualizado = await r.db
+      .updateTable('produtos')
+      .set({ ...body, atualizado_em: new Date() })
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .returningAll()
+      .executeTakeFirst();
+    if (!atualizado) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+    await r.db.insertInto('auditoria').values({
+      empresa_id: c.empresaId,
+      usuario_id: c.userId,
+      acao: 'produto.atualizado',
+      entidade_tipo: 'produto',
+      entidade_id: id,
+      metadados: Object.keys(body),
+    }).execute();
+    return atualizado;
+  });
+
+  app.get('/api/produtos/:id/estrutura', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const comps = await r.db.selectFrom('produto_composicoes').selectAll().where('produto_pai_id', '=', id).execute();
+    const produtos = await r.db.selectFrom('produtos').select(['id', 'codigo', 'nome', 'formato', 'situacao']).where('empresa_id', '=', c.empresaId).execute();
+    return { componentes: comps, produtos };
+  });
+
+  app.get('/api/produtos/:id/saldo', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const saldo = await r.db.selectFrom('produtos').select(['codigo', 'saldo_fisico', 'saldo_virtual', 'localizacao_wms']).where('id', '=', id).where('empresa_id', '=', c.empresaId).executeTakeFirst();
+    if (!saldo) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+    return saldo;
+  });
+
+  app.get('/api/mlb-sku', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const rows = await r.db.selectFrom('mlb_sku_map').selectAll().where('empresa_id', '=', c.empresaId).execute();
+    return rows;
+  });
+}

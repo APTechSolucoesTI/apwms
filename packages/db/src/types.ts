@@ -1,0 +1,249 @@
+/**
+ * Tipos do banco de dados do WMS Nadel.
+ * Mantidos em paridade com as migrations em packages/db/migrations.
+ * Quando o banco estiver disponível, regenerar com kysely-codegen.
+ */
+
+import type { ColumnType } from 'kysely';
+
+/** Coluna gerada pelo banco (DEFAULT ou serial): dispensável na inserção. */
+export type Generated<T> = ColumnType<T, T | undefined, T>;
+
+/** Coluna obrigatória na inserção e na atualização. */
+export type Required<T> = ColumnType<T, T, T>;
+
+/** Coluna anulável e dispensável na inserção. */
+export type Nullable<T> = ColumnType<T | null, T | null | undefined, T | null>;
+
+/** Coluna com DEFAULT no banco: dispensável na inserção. */
+export type WithDefault<T> = ColumnType<T, T | undefined, T>;
+
+export type Json = unknown;
+
+export interface Empresas {
+  id: Generated<string>;
+  nome: Required<string>;
+  slug: Required<string>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface Usuarios {
+  id: Generated<string>;
+  nome: Required<string>;
+  email: Required<string>;
+  senha_hash: Required<string>;
+  papel: WithDefault<string>;
+  ativo: WithDefault<boolean>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface EmpresaUsuarios {
+  empresa_id: Required<string>;
+  usuario_id: Required<string>;
+  papel: WithDefault<string>;
+  criado_em: Generated<Date>;
+}
+
+export interface Sessoes {
+  id: Generated<string>;
+  usuario_id: Required<string>;
+  token_hash: Required<string>;
+  expires_at: Required<Date>;
+  criado_em: Generated<Date>;
+  empresa_id: Nullable<string>;
+}
+
+export interface Depositos {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  descricao: Required<string>;
+  padrao: WithDefault<boolean>;
+  ativo: WithDefault<boolean>;
+  criado_em: Generated<Date>;
+}
+
+export interface Produtos {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  id_bling: Nullable<number>;
+  codigo: Required<string>;
+  nome: Required<string>;
+  tipo: WithDefault<string>;
+  situacao: WithDefault<string>;
+  formato: WithDefault<string>;
+  unidade: Nullable<string>;
+  gtin: Nullable<string>;
+  preco: Nullable<number>;
+  preco_custo: Nullable<number>;
+  ncm: Nullable<string>;
+  categoria_id: Nullable<number>;
+  imagem_url: Nullable<string>;
+  descricao_curta: Nullable<string>;
+  descricao_complementar: Nullable<string>;
+  localizacao_wms: Nullable<string>;
+  modo_separacao: WithDefault<string>;
+  orientacao_medida: Nullable<string>;
+  saldo_fisico: WithDefault<number>;
+  saldo_virtual: WithDefault<number>;
+  estoque_minimo: WithDefault<number>;
+  estoque_maximo: WithDefault<number>;
+  atualizado_em: Generated<Date>;
+  criado_em: Generated<Date>;
+}
+
+export interface ProdutoComposicoes {
+  id: Generated<string>;
+  produto_pai_id: Required<string>;
+  componente_id: Required<string>;
+  quantidade: WithDefault<number>;
+  tipo_estoque: WithDefault<string>;
+  lancamento_estoque: WithDefault<string>;
+  criado_em: Generated<Date>;
+}
+
+export interface MlbSkuMap {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  mlb_id: Required<string>;
+  sku: Required<string>;
+  produto_id: Nullable<string>;
+  tipo_integracao: WithDefault<string>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface RemessasFull {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  id_remessa_ml: Required<string>;
+  status: WithDefault<string>;
+  status_wms: WithDefault<string>;
+  data_criacao: Nullable<Date>;
+  data_agendamento_cd: Nullable<Date>;
+  destino_cd: Nullable<string>;
+  qtd_itens: WithDefault<number>;
+  qtd_itens_confirmados: WithDefault<number>;
+  nf_numero: Nullable<string>;
+  nf_data: Nullable<Date>;
+  etiquetas_baixadas_em: Nullable<Date>;
+  observacao: Nullable<string>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface RemessaItens {
+  id: Generated<string>;
+  remessa_id: Required<string>;
+  inventory_id: Nullable<string>;
+  sku: Nullable<string>;
+  mlb_id: Nullable<string>;
+  produto_id: Nullable<string>;
+  titulo: Nullable<string>;
+  ean: Nullable<string>;
+  qtd_solicitada: WithDefault<number>;
+  qtd_confirmada: WithDefault<number>;
+  qtd_coletada: WithDefault<number>;
+  bin: Nullable<string>;
+  status_item: WithDefault<string>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface RemessaVolumes {
+  id: Generated<string>;
+  remessa_id: Required<string>;
+  numero_volume: Required<string>;
+  etiqueta_url: Nullable<string>;
+  etiqueta_tipo: Nullable<string>;
+  impresso_em: Nullable<Date>;
+  criado_em: Generated<Date>;
+}
+
+export interface IntegracaoBling {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  client_id: Required<string>;
+  encrypted_access_token: Nullable<string>;
+  encrypted_refresh_token: Nullable<string>;
+  escopos: Nullable<string[]>;
+  empresa_bling_id: Nullable<string>;
+  conectado_em: Nullable<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface IntegracaoMl {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  client_id: Required<string>;
+  user_id: Nullable<string>;
+  encrypted_access_token: Nullable<string>;
+  encrypted_refresh_token: Nullable<string>;
+  escopos: Nullable<string[]>;
+  conectado_em: Nullable<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface ConfigWebhook {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  provedor: Required<string>;
+  url: Required<string>;
+  segredo: Required<string>;
+  ativo: WithDefault<boolean>;
+  eventos: WithDefault<string[]>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface WebhookEvents {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  provedor: Required<string>;
+  event_id: Required<string>;
+  event: Required<string>;
+  date: Nullable<Date>;
+  payload: WithDefault<Json>;
+  processado_em: Nullable<Date>;
+  tentativas: WithDefault<number>;
+  erro: Nullable<string>;
+  criado_em: Generated<Date>;
+}
+
+export interface Auditoria {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  usuario_id: Nullable<string>;
+  acao: Required<string>;
+  entidade_tipo: Required<string>;
+  entidade_id: Nullable<string>;
+  metadados: WithDefault<Json>;
+  ip: Nullable<string>;
+  request_id: Nullable<string>;
+  criado_em: Generated<Date>;
+}
+
+export interface SchemaMigrations {
+  version: Required<string>;
+  checksum: Required<string>;
+  applied_at: Generated<Date>;
+}
+
+export interface DB {
+  empresas: Empresas;
+  usuarios: Usuarios;
+  empresa_usuarios: EmpresaUsuarios;
+  sessoes: Sessoes;
+  depositos: Depositos;
+  produtos: Produtos;
+  produto_composicoes: ProdutoComposicoes;
+  mlb_sku_map: MlbSkuMap;
+  remessas_full: RemessasFull;
+  remessa_itens: RemessaItens;
+  remessa_volumes: RemessaVolumes;
+  integracao_bling: IntegracaoBling;
+  integracao_ml: IntegracaoMl;
+  config_webhook: ConfigWebhook;
+  webhook_events: WebhookEvents;
+  auditoria: Auditoria;
+  schema_migrations: SchemaMigrations;
+}

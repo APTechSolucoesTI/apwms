@@ -1,0 +1,40 @@
+{
+  "name": "@wms/api",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "build": "tsc6 -p tsconfig.build.json",
+    "typecheck": "tsc6 --noEmit",
+    "test": "vitest run --exclude \"**/integration/**\"",
+    "dev": "tsx watch src/server.ts"
+  },
+  "dependencies": {
+    "@wms/db": "workspace:*",
+    "@wms/shared": "workspace:*",
+    "@fastify/cookie": "^11.1.2",
+    "@fastify/helmet": "^13.1.1",
+    "@fastify/multipart": "^10.1.2",
+    "@fastify/rate-limit": "^11.2.0",
+    "@fastify/sensible": "^6.0.6",
+    "@fastify/swagger": "^9.9.1",
+    "@fastify/swagger-ui": "^6.1.1",
+    "@node-rs/argon2": "^2.2.1",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "bullmq": "^6.3.11",
+    "dotenv": "^18.0.5",
+    "fastify": "^5.12.5",
+    "fastify-plugin": "^6.0.0",
+    "fastify-type-provider-zod": "^7.0.0",
+    "ioredis": "^6.0.0",
+    "kysely": "^0.29.6",
+    "pino": "^10.3.1",
+    "socket.io": "^4.8.4",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2",
+    "typescript-eslint": "^8.71.0",
+    "vitest": "^5.0.3"
+  }
+}

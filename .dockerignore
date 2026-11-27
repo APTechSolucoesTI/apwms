@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/.data
+**/coverage
+**/.tanstack
+**/*.log
+**/*.dump
+**/test-results
+**/playwright-report

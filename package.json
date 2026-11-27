@@ -1,0 +1,39 @@
+{
+  "name": "wms-nadel",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.8.1",
+  "description": "WMS Nadel — Separação e envio Full Mercado Livre",
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @wms/web --filter @wms/api --filter @wms/worker dev",
+    "dev:api": "pnpm --filter @wms/api dev",
+    "dev:web": "pnpm --filter @wms/web dev",
+    "dev:worker": "pnpm --filter @wms/worker dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "db:migrate": "pnpm --filter @wms/db migrate",
+    "db:seed": "pnpm --filter @wms/db seed",
+    "docker:up": "docker compose up -d --build",
+    "setup": "powershell -ExecutionPolicy Bypass -File scripts/setup.ps1",
+    "postinstall": "pnpm --filter @wms/shared build && pnpm --filter @wms/db build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.3",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "eslint": "^10.11.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.13.0",
+    "prettier": "^3.9.9",
+    "tsx": "^4.23.15",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.71.0",
+    "vitest": "^5.0.3"
+  }
+}
