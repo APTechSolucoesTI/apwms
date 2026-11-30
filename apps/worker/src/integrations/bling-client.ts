@@ -167,6 +167,31 @@ const ORCAMENTO_DIARIO_PADRAO = 8000;
 
 const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * O limite do Bling é por TOKEN, não por cliente. Duas sincronizações
+ * simultâneas (ou duas conexões usando o mesmo token) somariam o ritmo e
+ * estourariam o limite. Por isso o espaçador é compartilhado por integração:
+ * todas as instâncias do mesmo token passam pelo mesmo semaphore.
+ */
+const espacadores = new Map<
+  string,
+  { ultimaRequisicaoEm: number; requisicoesHoje: number; dia: number }
+>();
+
+function espacadorDe(chave: string) {
+  const hoje = new Date().getUTCDate();
+  let espacador = espacadores.get(chave);
+  if (!espacador) {
+    espacador = { ultimaRequisicaoEm: 0, requisicoesHoje: 0, dia: hoje };
+    espacadores.set(chave, espacador);
+  } else if (espacador.dia !== hoje) {
+    espacador.dia = hoje;
+    espacador.requisicoesHoje = 0;
+    espacador.ultimaRequisicaoEm = 0;
+  }
+  return espacador;
+}
+
 export class BlingLimiteDiarioError extends Error {
   constructor(readonly usadas: number, readonly limite: number) {
     super(
@@ -182,11 +207,11 @@ export class BlingLimiteDiarioError extends Error {
  * orçamento diário e tratamento de 429.
  */
 export class BlingClient {
-  /** Marca do instante da última requisição disparada. */
-  private ultimaRequisicaoEm = 0;
-  /** Requisições feitas desde a meia-noite (UTC) deste cliente. */
-  private requisicoesHoje = 0;
-  private diaContabilizado = new Date().getUTCDate();
+  /**
+   * Espaçador compartilhado por integração. O limite do Bling vale por token,
+   * então duas syncs da mesma conexão não podem andar cada uma no seu ritmo.
+   */
+  private readonly espacador: { ultimaRequisicaoEm: number; requisicoesHoje: number; dia: number };
 
   constructor(
     private readonly db: Kysely<DB>,
@@ -195,39 +220,37 @@ export class BlingClient {
     private readonly encryptionKey: string,
     /** Orçamento diário de requisições. */
     private readonly orcamentoDiario: number = ORCAMENTO_DIARIO_PADRAO,
-  ) {}
-
-  /** Reseta a contagem quando vira o dia (UTC). */
-  private conferirDia(): void {
-    const hoje = new Date().getUTCDate();
-    if (hoje !== this.diaContabilizado) {
-      this.diaContabilizado = hoje;
-      this.requisicoesHoje = 0;
-    }
+  ) {
+    this.espacador = espacadorDe(auth.integrationId);
   }
 
   /**
    * Espera o tempo necessário para não estourar o limite de 3 req/s e
    * verifica o orçamento diário.
+   *
+   * A vaga é RESERVADA antes da espera: sem isso, duas chamadas que entram
+   * no mesmo instante calculam o mesmo delay e disparam juntas, estourando o
+   * limite mesmo com o espaçador compartilhado.
    */
   private async aguardarVaga(): Promise<void> {
-    this.conferirDia();
-    if (this.requisicoesHoje >= this.orcamentoDiario) {
-      throw new BlingLimiteDiarioError(this.requisicoesHoje, this.orcamentoDiario);
+    const espacador = this.espacador;
+    if (espacador.requisicoesHoje >= this.orcamentoDiario) {
+      throw new BlingLimiteDiarioError(espacador.requisicoesHoje, this.orcamentoDiario);
     }
+
+    // Reserva o instante desta requisição e devolve quanto falta esperar.
     const agora = Date.now();
-    const decorrido = agora - this.ultimaRequisicaoEm;
-    if (this.ultimaRequisicaoEm > 0 && decorrido < ESPERA_MINIMA_MS) {
-      await esperar(ESPERA_MINIMA_MS - decorrido);
-    }
-    this.ultimaRequisicaoEm = Date.now();
-    this.requisicoesHoje += 1;
+    const instante = Math.max(agora, espacador.ultimaRequisicaoEm + ESPERA_MINIMA_MS);
+    espacador.ultimaRequisicaoEm = instante;
+    espacador.requisicoesHoje += 1;
+
+    const espera = instante - agora;
+    if (espera > 0) await esperar(espera);
   }
 
-  /** Quantas requisições este cliente já fez hoje. */
+  /** Quantas requisições esta integração já fez hoje. */
   get requisicoesUsadas(): number {
-    this.conferirDia();
-    return this.requisicoesHoje;
+    return this.espacador.requisicoesHoje;
   }
 
   get limiteDiario(): number {
