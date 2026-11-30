@@ -47,7 +47,18 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
 
     const signature = req.headers['x-bling-signature-256'];
     const raw = (req as unknown as { rawBody?: Buffer }).rawBody;
-    if (provedor === 'bling' && typeof signature === 'string' && raw && config.segredo) {
+    if (provedor === 'bling' && config.segredo) {
+      // A assinatura é obrigatória quando há segredo configurado. Sem esta
+      // checagem, qualquer um que descubra a URL conseguiria injetar mudanças
+      // de produto no catálogo — a assinatura é o que prova que a chamada veio
+      // mesmo do Bling.
+      if (typeof signature !== 'string' || !raw) {
+        throw new ApiError(
+          401,
+          'assinatura_ausente',
+          'Assinatura do webhook ausente. O Bling sempre envia X-Bling-Signature-256.',
+        );
+      }
       const expected = createHmac('sha256', Buffer.from(config.segredo, 'utf8')).update(raw).digest('hex');
       const provided = signature.replace(/^sha256=/i, '');
       const a = Buffer.from(expected);

@@ -5,7 +5,12 @@ export const webhookEnvelopeSchema = z.object({
   date: z.coerce.date(),
   version: z.string(),
   event: z.string(),
-  companyId: z.string(),
+  /**
+   * ID da empresa no Bling. A documentação mostra o exemplo como número
+   * (`"companyId": 123456`), mas o Bling também envia string — por isso
+   * aceitamos os dois e normalizamos para texto.
+   */
+  companyId: z.union([z.string(), z.number()]).transform((valor) => String(valor)),
   data: z.record(z.string(), z.unknown()),
 });
 
