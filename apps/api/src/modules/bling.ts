@@ -348,26 +348,93 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const accessToken = decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
     const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
 
+    const blingHeaders = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    };
+
     // 1) Testa o access_token atual
     const empresaResponse = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+      headers: blingHeaders,
     });
 
     // 2) Testa a listagem de produtos (o que a sincronização usa)
     const produtosResponse = await fetch(
       'https://api.bling.com.br/Api/v3/produtos?pagina=1&limite=1&criterio=5',
-      { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
+      { headers: blingHeaders },
     );
+    const produtosTexto = await produtosResponse.text();
 
     const diagnostico: Record<string, unknown> = {
       access_token_valido: empresaResponse.ok,
       empresa_status: empresaResponse.status,
       produtos_status: produtosResponse.status,
-      produtos_retorno: await produtosResponse.text().then((t) => t.slice(0, 300)),
+      produtos_retorno: produtosTexto.slice(0, 300),
       empresa_retorno: await empresaResponse.text().then((t) => t.slice(0, 300)),
     };
 
-    // 3) Se o token expirou, tenta renovar
+    // 3) Testa os demais endpoints da sincronização. Sem isso, uma falha em
+    // canais de venda / anúncios / saldos aparece só como "0 anúncios" na tela.
+    const testar = async (nome: string, url: string) => {
+      try {
+        const resposta = await fetch(url, { headers: blingHeaders });
+        const texto = await resposta.text();
+        diagnostico[`${nome}_status`] = resposta.status;
+        diagnostico[`${nome}_retorno`] = texto.slice(0, 400);
+        return { status: resposta.status, texto };
+      } catch (error) {
+        diagnostico[`${nome}_status`] = 'erro';
+        diagnostico[`${nome}_retorno`] = error instanceof Error ? error.message : String(error);
+        return { status: 0, texto: '' };
+      }
+    };
+
+    await testar('depositos', 'https://api.bling.com.br/Api/v3/depositos?limite=1');
+
+    const canais = await testar(
+      'canais_venda',
+      'https://api.bling.com.br/Api/v3/canais-venda?pagina=1&limite=100',
+    );
+    // O /anuncios exige idLoja: usamos a primeira loja Mercado Livre encontrada.
+    let idLoja: number | undefined;
+    try {
+      const lista = JSON.parse(canais.texto) as {
+        data?: { id?: number; tipo?: string; descricao?: string; situacao?: number }[];
+      };
+      idLoja = lista.data?.find((canal) => {
+        const alvo = `${canal.tipo ?? ''}${canal.descricao ?? ''}`.toLowerCase().replace(/\s+/g, '');
+        return alvo.includes('mercadolivre') && canal.situacao !== 2;
+      })?.id;
+    } catch {
+      /* resposta inesperada: segue sem idLoja */
+    }
+    diagnostico['id_loja_mercadolivre'] = idLoja ?? null;
+
+    if (idLoja) {
+      await testar(
+        'anuncios',
+        `https://api.bling.com.br/Api/v3/anuncios?tipoIntegracao=MercadoLivre&idLoja=${idLoja}&pagina=1&limite=2`,
+      );
+    } else {
+      diagnostico['anuncios_status'] = 'pulado (nenhuma loja Mercado Livre encontrada)';
+    }
+
+    // Um produto real do catálogo para testar saldos e estrutura de kit.
+    try {
+      const lista = JSON.parse(produtosTexto) as { data?: { id?: number }[] };
+      const produtoId = lista.data?.[0]?.id;
+      if (produtoId) {
+        await testar(
+          'saldos',
+          `https://api.bling.com.br/Api/v3/estoques/saldos?idsProdutos[]=${produtoId}`,
+        );
+        await testar('estrutura', `https://api.bling.com.br/Api/v3/produtos/estruturas/${produtoId}`);
+      }
+    } catch {
+      /* sem id de produto para testar */
+    }
+
+    // 4) Se o token expirou, tenta renovar
     if (!empresaResponse.ok && empresaResponse.status === 401) {
       const refreshResponse = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
         method: 'POST',

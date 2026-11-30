@@ -55,6 +55,13 @@ type BlingAnuncioDetalhe = {
   anuncioLoja?: { id?: string };
 };
 
+type BlingCanalVenda = {
+  id: number;
+  descricao?: string;
+  tipo?: string;
+  situacao?: number;
+};
+
 const PAGINA = 100;
 const LOTE_SALDOS = 100;
 
@@ -477,7 +484,51 @@ async function syncSaldos(
 }
 
 /**
- * Mapeia anúncios do Mercado Livre (vinculados no Bling) ao SKU do produto.
+ * Descobre os canais de venda (lojas) do Bling vinculados ao Mercado Livre.
+ * O endpoint /anuncios exige o idLoja, então precisamos dessa lista antes de
+ * listar anúncios. O tipo do canal vem em variações ("Mercado Livre",
+ * "MercadoLivre", "MercadoLivre Full", ...), por isso a comparação é flexível.
+ */
+async function listarLojasMercadoLivre(
+  client: BlingClient,
+  registrarErro: (m: string) => void,
+): Promise<number[]> {
+  const ids = new Set<number>();
+  let pagina = 1;
+  for (;;) {
+    let canais: BlingCanalVenda[] = [];
+    try {
+      const resposta = await client.data<BlingCanalVenda[]>('/canais-venda', {
+        query: { pagina, limite: PAGINA },
+      });
+      canais = Array.isArray(resposta) ? resposta : [];
+    } catch (error) {
+      registrarErro(
+        `canais de venda (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`,
+      );
+      break;
+    }
+    if (!canais.length) break;
+
+    for (const canal of canais) {
+      const tipo = (canal.tipo ?? '').toLowerCase();
+      const descricao = (canal.descricao ?? '').toLowerCase();
+      const ehMercadoLivre =
+        tipo.replace(/\s+/g, '').includes('mercadolivre') ||
+        descricao.replace(/\s+/g, '').includes('mercadolivre');
+      // situacao 1 = habilitado; canal desabilitado não lista anúncios.
+      if (ehMercadoLivre && canal.situacao !== 2 && canal.id) ids.add(canal.id);
+    }
+
+    if (canais.length < PAGINA) break;
+    pagina += 1;
+    if (pagina > 50) break;
+  }
+  return [...ids];
+}
+
+/**
+ * Mapaia anúncios do Mercado Livre (vinculados no Bling) ao SKU do produto.
  * Listagem traz o MLB em anuncioLoja.id; o detalhe traz produto.id (Bling).
  */
 async function syncAnuncios(
@@ -487,71 +538,92 @@ async function syncAnuncios(
   contadores: Contadores,
   registrarErro: (m: string) => void,
 ) {
-  let pagina = 1;
-  for (;;) {
-    let anuncios: BlingAnuncioList[] = [];
-    try {
-      const resposta = await client.data<BlingAnuncioList[]>('/anuncios', {
-        query: { tipoIntegracao: 'MercadoLivre', pagina, limite: PAGINA },
-      });
-      anuncios = Array.isArray(resposta) ? resposta : [];
-    } catch (error) {
-      registrarErro(`anúncios (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`);
-      break;
-    }
-    if (!anuncios.length) break;
+  // O endpoint /anuncios exige idLoja (o canal de venda). Descobrimos o da
+  // integração Mercado Livre; sem ele a API recusa a listagem.
+  const lojas = await listarLojasMercadoLivre(client, registrarErro);
+  if (!lojas.length) {
+    registrarErro(
+      'anúncios: nenhuma loja (canal de venda) da integração Mercado Livre encontrada no Bling.',
+    );
+    return;
+  }
 
-    for (const anuncio of anuncios) {
-      const mlbId = anuncio.anuncioLoja?.id;
-      if (!mlbId) continue;
-      let produtoBlingId: number | undefined;
+  // O Bling só devolve anúncios da loja (idLoja) solicitada, então percorremos
+  // cada loja Mercado Livre e paginamos dentro dela.
+  for (const idLoja of lojas) {
+    let pagina = 1;
+    for (;;) {
+      let anuncios: BlingAnuncioList[] = [];
       try {
-        const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`);
-        produtoBlingId = detalhe?.produto?.id;
+        const resposta = await client.data<BlingAnuncioList[]>('/anuncios', {
+          query: {
+            tipoIntegracao: 'MercadoLivre',
+            idLoja,
+            pagina,
+            limite: PAGINA,
+          },
+        });
+        anuncios = Array.isArray(resposta) ? resposta : [];
       } catch (error) {
         registrarErro(
-          `anúncio ${anuncio.id}: ${error instanceof Error ? error.message : String(error)}`,
+          `anúncios (loja ${idLoja}, página ${pagina}): ${error instanceof Error ? error.message : String(error)}`,
         );
-        continue;
+        break;
       }
-      if (!produtoBlingId) continue;
+      if (!anuncios.length) break;
 
-      try {
-        const produto = await ctx.db
-          .selectFrom('produtos')
-          .select(['id', 'codigo'])
-          .where('empresa_id', '=', empresaId)
-          .where('id_bling', '=', produtoBlingId)
-          .executeTakeFirst();
-        if (!produto) continue;
+      for (const anuncio of anuncios) {
+        const mlbId = anuncio.anuncioLoja?.id;
+        if (!mlbId) continue;
+        let produtoBlingId: number | undefined;
+        try {
+          const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`);
+          produtoBlingId = detalhe?.produto?.id;
+        } catch (error) {
+          registrarErro(
+            `anúncio ${anuncio.id}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+        if (!produtoBlingId) continue;
 
-        await ctx.db
-          .insertInto('mlb_sku_map')
-          .values({
-            empresa_id: empresaId,
-            mlb_id: mlbId,
-            sku: produto.codigo,
-            produto_id: produto.id,
-            tipo_integracao: 'MercadoLivre',
-            atualizado_em: new Date(),
-          })
-          .onConflict((oc) =>
-            oc.columns(['mlb_id', 'sku']).doUpdateSet({
+        try {
+          const produto = await ctx.db
+            .selectFrom('produtos')
+            .select(['id', 'codigo'])
+            .where('empresa_id', '=', empresaId)
+            .where('id_bling', '=', produtoBlingId)
+            .executeTakeFirst();
+          if (!produto) continue;
+
+          await ctx.db
+            .insertInto('mlb_sku_map')
+            .values({
+              empresa_id: empresaId,
+              mlb_id: mlbId,
+              sku: produto.codigo,
               produto_id: produto.id,
+              tipo_integracao: 'MercadoLivre',
               atualizado_em: new Date(),
-            }),
-          )
-          .execute();
-        contadores.anuncios += 1;
-      } catch (error) {
-        registrarErro(
-          `vínculo MLB ${mlbId}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+            })
+            .onConflict((oc) =>
+              oc.columns(['mlb_id', 'sku']).doUpdateSet({
+                produto_id: produto.id,
+                atualizado_em: new Date(),
+              }),
+            )
+            .execute();
+          contadores.anuncios += 1;
+        } catch (error) {
+          registrarErro(
+            `vínculo MLB ${mlbId}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
-    }
 
-    if (anuncios.length < PAGINA) break;
-    pagina += 1;
-    if (pagina > 100) break;
+      if (anuncios.length < PAGINA) break;
+      pagina += 1;
+      if (pagina > 100) break;
+    }
   }
 }
