@@ -58,6 +58,8 @@ export interface Sessoes {
 export interface Depositos {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Conexão Bling de origem (multi-unidade). */
+  integracao_id: Nullable<string>;
   descricao: Required<string>;
   padrao: WithDefault<boolean>;
   ativo: WithDefault<boolean>;
@@ -67,6 +69,8 @@ export interface Depositos {
 export interface Produtos {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Conexão Bling de origem: isola o catálogo de cada unidade da Nadel. */
+  integracao_id: Nullable<string>;
   id_bling: Nullable<number>;
   codigo: Required<string>;
   nome: Required<string>;
@@ -106,6 +110,8 @@ export interface ProdutoComposicoes {
 export interface MlbSkuMap {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Conexão Bling de origem: o mesmo MLB em unidades diferentes são SKUs distintos. */
+  integracao_id: Nullable<string>;
   mlb_id: Required<string>;
   sku: Required<string>;
   produto_id: Nullable<string>;
@@ -163,12 +169,16 @@ export interface RemessaVolumes {
 export interface IntegracaoBling {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Nome da conexão: identifica a unidade (ex.: Nadel CNC, Nadel Pneumática). */
+  nome: WithDefault<string>;
   client_id: Required<string>;
   encrypted_access_token: Nullable<string>;
   encrypted_refresh_token: Nullable<string>;
   encrypted_client_secret: Nullable<string>;
   escopos: Nullable<string[]>;
   empresa_bling_id: Nullable<string>;
+  /** Nome da empresa no Bling, preenchido no callback. */
+  empresa_bling_nome: Nullable<string>;
   conectado_em: Nullable<Date>;
   atualizado_em: Generated<Date>;
 }
@@ -214,6 +224,8 @@ export interface WebhookEvents {
 export interface SincronizacaoLog {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Conexão Bling de origem (multi-unidade). */
+  integracao_id: Nullable<string>;
   provedor: Required<string>;
   tipo: Required<string>;
   status: WithDefault<string>;

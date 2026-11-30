@@ -16,12 +16,24 @@ function ProdutosPage() {
   const queryClient = useQueryClient();
   const [busca, setBusca] = useState('');
   const [termo, setTermo] = useState('');
+  const [conexao, setConexao] = useState('');
+
+  // As conexões Bling: cada unidade da Nadel tem o seu catálogo.
+  const { data: integracao } = useQuery({
+    queryKey: ['integracao-bling'],
+    queryFn: async () =>
+      api<{ conexoes: { id: string; nome: string; conectado: boolean }[] }>(
+        '/api/integrations/bling',
+      ),
+  });
 
   const { data: produtos, isPending, isFetching } = useQuery({
-    queryKey: ['produtos', termo],
+    queryKey: ['produtos', termo, conexao],
     queryFn: async () =>
       api<{ items: any[]; total: number }>(
-        `/api/produtos?pageSize=100${termo ? `&search=${encodeURIComponent(termo)}` : ''}`,
+        `/api/produtos?pageSize=100${termo ? `&search=${encodeURIComponent(termo)}` : ''}${
+          conexao ? `&integracaoId=${conexao}` : ''
+        }`,
       ),
   });
 
@@ -67,7 +79,7 @@ function ProdutosPage() {
 
       <Card>
         <CardContent className="p-4">
-          <form onSubmit={buscar} className="flex gap-2">
+          <form onSubmit={buscar} className="flex flex-wrap gap-2">
             <div className="relative flex-1">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
@@ -81,6 +93,21 @@ function ProdutosPage() {
                 aria-label="Buscar produto"
               />
             </div>
+            {(integracao?.conexoes?.length ?? 0) > 1 && (
+              <select
+                value={conexao}
+                onChange={(e) => setConexao(e.target.value)}
+                aria-label="Filtrar por conexão"
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">Todas as conexões</option>
+                {integracao?.conexoes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nome}
+                  </option>
+                ))}
+              </select>
+            )}
             <Button type="submit" variant="outline" size="sm">
               Buscar
             </Button>

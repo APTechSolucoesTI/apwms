@@ -65,31 +65,57 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 
 ### 2.3 Conectando a conta (dentro do WMS)
 
-Na tela **Configurações → Integrações**, preencha o Client ID e o Client Secret do
-aplicativo Bling e clique em **Conectar Bling**. Você é redirecionado ao Bling, autoriza e
-volta ao WMS. O callback:
+A Nadel tem **três unidades no Bling** (Nadel CNC, Nadel Pneumática e Nadel Ferramentas).
+Cada uma é uma **conexão independente** no WMS, com credencial, token e catálogo próprios.
+Isso é fundamental: sincronizar uma unidade não pode mexer no catálogo das outras.
+
+Na tela **Configurações → Integrações**, clique em **Nova conexão** e preencha:
+
+| Campo | O que é |
+|-------|---------|
+| **Nome da conexão** | Identifica a unidade (ex.: `Nadel CNC`). É a chave: recriar com o mesmo nome atualiza a conexão existente |
+| **Client ID** | Aba "Informações do app" do aplicativo Bling |
+| **Client Secret** | O mesmo segredo; é ele que valida o HMAC do webhook |
+
+Ao clicar em **Conectar e autorizar** você é redirecionado ao Bling, autoriza e volta ao WMS.
+O callback:
 
 1. troca o código por tokens em `https://api.bling.com.br/Api/v3/oauth/token`
    (Basic Auth `client_id:client_secret` no cabeçalho `Authorization`);
-2. guarda os tokens criptografados no banco;
-3. dispara a sincronização de produtos, kits, estoque e anúncios MLB automaticamente.
+2. guarda os tokens criptografados no banco e registra o nome da empresa no Bling;
+3. dispara a sincronização **desta conexão** (produtos, kits, estoque e anúncios MLB).
 
 > **Atenção às URLs do Bling:** a autorização é em `www.bling.com.br/Api/v3/oauth/authorize`
 > mas a troca do token é em `api.bling.com.br/Api/v3/oauth/token`. São hosts diferentes.
 
-A mesma tela mostra, em tempo real:
+Cada conexão mostra, em tempo real:
 
 - **Autorizado** (verde) — existe access_token válido;
 - **Autorização pendente** (amarelo) — as credenciais foram salvas, mas a conta ainda não
-  foi autorizada no Bling; clique em **Reconectar**;
+  foi autorizada no Bling; conecte de novo;
 - **Não conectado** (vermelho) — nenhuma credencial salva.
 
 O botão **Diagnosticar** chama a API do Bling com o token atual e mostra o status HTTP e a
-resposta de cada chamada (dados da empresa e listagem de produtos), incluindo a tentativa de
-renovação do token quando ele expirou. É o caminho para descobrir por que a sincronização
-não traz produtos.
+resposta de cada chamada (dados da empresa, produtos, depósitos, canais de venda, anúncios,
+saldos e estrutura de kit), incluindo a tentativa de renovação do token quando ele expirou.
+É o caminho para descobrir por que a sincronização não traz produtos.
 
-O botão **Sincronizar Bling** repete a importação a qualquer momento.
+O botão **Sincronizar** repete a importação daquela conexão; **Sincronizar todas** faz isso
+para todas de uma vez.
+
+### 2.3.1 Limites de requisição do Bling
+
+O Bling aceita **3 requisições por segundo** por token. A sincronização de um catálogo com
+6 mil produtos dispara milhares de chamadas, então o WMS:
+
+- espaça as requisições (2 por segundo), dentro do limite;
+- repete com backoff quando a API responde 429;
+- respeita um **orçamento diário** por token (`BLING_ORCAMENTO_DIARIO`, padrão 8000). Ao
+  esgotar, a sincronização para em vez de insistir — é o que impede que uma sincronização
+  pesada consuma o limite do dia e derrube **as outras integrações que usam a mesma API**.
+
+> Ajuste `BLING_ORCAMENTO_DIARIO` conforme o consumo real. Se as outras integrações da Nadel
+> usam a mesma API do Bling, deixe o valor com folga.
 
 ### 2.4 Aplicativo Mercado Livre
 
@@ -111,12 +137,20 @@ O botão **Sincronizar Bling** repete a importação a qualquer momento.
 
 O Bling guarda **uma** localização por produto. No WMS a localização é a fonte da verdade:
 
-- Ao sincronizar, o WMS importa `produtos.estoque.localizacao` do Bling como ponto de partida.
+- Ao sincronizar, o WMS importa a **primeira localização** do Bling
+  (`produtos.estoque.localizacao`) como ponto de partida.
 - Em Produtos → detalhe do produto, edite **Localização no WMS** (ex.: `A-01-02`).
+- **A localização editada no WMS nunca é sobrescrita** pela sincronização: o Bling só preenche
+  quando ainda não há nenhuma definida. Vale o mesmo para a foto do produto.
+- A **foto** vem da primeira imagem do Bling (`imagemURL` na listagem; se faltar, o detalhe do
+  produto traz `midia.imagens` com as internas e externas, ordenada por `ordem`).
 - O modo de separação também é configurável por produto:
   - **Unidade** — pega o item na bin e confirma a quantidade.
   - **Kit (composição)** — apita a caixa do kit e exige conferir cada componente (detectado automaticamente quando o Bling marca `formato = E`).
   - **Por medida** — o coletor pede a metragem e o motivo (ex.: mangueira cortada).
+
+Cada unidade tem seu catálogo separado. Em **Produtos**, o filtro "Todas as conexões" deixa
+escolher de qual unidade (Nadel CNC, Pneumática, Ferramentas) o catálogo está sendo visto.
 
 ---
 
@@ -170,7 +204,10 @@ Um mesmo produto pode ter vários anúncios no Mercado Livre (MLBs diferentes). 
 | Sintoma | Causa provável | O que fazer |
 |---------|----------------|-------------|
 | Webhook do Bling retorna 401 | Segredo divergente | O segredo do WMS precisa ser o `client_secret` do aplicativo Bling |
+| Webhook responde 2xx mas o catálogo não muda | Evento chegou para outra conexão | Cada unidade tem seu `companyId` no Bling; o roteamento usa esse campo |
 | Sincronização termina com 0 produtos e erros "value out of range for type integer" | Coluna `produtos.id_bling` com tipo insuficiente | Aplicar a migration `0005_id_bling_bigint.sql` (o Bling usa IDs de 11 dígitos) |
+| Sincronização falha com "Limite de requisições atingido" | Estourou o limite de 3 req/s do Bling | O WMS já espaça as chamadas; se persistir, reduza `WORKER_SYNC_EVERY_SECONDS` ou aumente o intervalo |
+| Sincronização para com "Orçamento diário esgotado" | A sincronização consumiu o teto do dia | Normal: é a proteção das outras integrações. Ajuste `BLING_ORCAMENTO_DIARIO` se houver folga |
 | Webhook responde 2xx mas nada muda | Evento já processado ou fila parada | Verificar a fila `wms-webhook-bling` no Redis |
 | Erro 403 na sincronização | Escopo insuficiente no aplicativo Bling | Revisar escopos e reautorizar |
 | Item da remessa sem bin | Vínculo MLB↔SKU ausente | Conferir `/produtos/lojas` e anúncios no Bling |

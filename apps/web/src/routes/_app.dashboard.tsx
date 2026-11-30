@@ -13,6 +13,7 @@ export const Route = createFileRoute('/_app/dashboard')({
 
 type BlingStatus = {
   conectado: boolean;
+  conexoes: { id: string; nome: string; conectado: boolean }[];
   ultima_sincronizacao: { status: string; total_sincronizado: number; total_erro: number; erro: string | null; iniciado_em: string } | null;
   catalogo: { produtos: number; kits: number; anuncios_mlb: number };
 };
@@ -67,6 +68,12 @@ function DashboardPage() {
             <p className="text-xs text-muted-foreground">
               {bling?.catalogo.kits ?? 0} kit(s) · {bling?.catalogo.anuncios_mlb ?? 0} vínculo(s) MLB
             </p>
+            {(bling?.conexoes?.length ?? 0) > 1 && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {bling?.conexoes.filter((c) => c.conectado).length ?? 0} de {bling?.conexoes.length}{' '}
+                conexões autorizadas
+              </p>
+            )}
           </CardContent>
         </Card>
 

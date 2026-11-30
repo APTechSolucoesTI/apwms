@@ -7,19 +7,21 @@ type JobData = {
   companyId: string;
   data: unknown;
   empresaId: string | null;
+  /** Conexão Bling de origem: cada unidade da Nadel tem o seu catálogo. */
+  integracaoId?: string | null;
 };
 
 export async function handleWebhookBling(ctx: WorkerContext, job: { data: JobData }) {
-  const { event, data, eventId, empresaId } = job.data;
+  const { event, data, eventId, empresaId, integracaoId } = job.data;
 
   const [recurso = '', acao = ''] = event.split('.');
 
   if (recurso === 'product') {
-    await aplicarProduto(ctx, acao, data, empresaId);
+    await aplicarProduto(ctx, acao, data, empresaId, integracaoId ?? null);
   } else if (recurso === 'stock') {
-    await aplicarEstoque(ctx, acao, data, empresaId);
+    await aplicarEstoque(ctx, acao, data, empresaId, integracaoId ?? null);
   } else if (recurso === 'virtual_stock') {
-    await aplicarEstoqueVirtual(ctx, data, empresaId);
+    await aplicarEstoqueVirtual(ctx, data, empresaId, integracaoId ?? null);
   }
 
   const empresa = await resolverEmpresa(ctx, empresaId);
@@ -50,6 +52,7 @@ async function aplicarProduto(
   acao: string,
   data: unknown,
   empresaId: string | null,
+  integracaoId: string | null,
 ) {
   const empresa = await resolverEmpresa(ctx, empresaId);
   if (!empresa) return;
@@ -62,6 +65,7 @@ async function aplicarProduto(
       .updateTable('produtos')
       .set({ situacao: 'I', atualizado_em: new Date() })
       .where('empresa_id', '=', empresa)
+      .where('integracao_id', '=', integracaoId)
       .where('id_bling', '=', produto.id)
       .execute();
     return;
@@ -71,6 +75,7 @@ async function aplicarProduto(
     .selectFrom('produtos')
     .select('id')
     .where('empresa_id', '=', empresa)
+    .where('integracao_id', '=', integracaoId)
     .where('id_bling', '=', produto.id)
     .executeTakeFirst();
 
@@ -91,7 +96,10 @@ async function aplicarProduto(
   if (existente) {
     await ctx.db.updateTable('produtos').set(valores).where('id', '=', existente.id).execute();
   } else {
-    await ctx.db.insertInto('produtos').values({ empresa_id: empresa, id_bling: produto.id, ...valores }).execute();
+    await ctx.db
+      .insertInto('produtos')
+      .values({ empresa_id: empresa, integracao_id: integracaoId, id_bling: produto.id, ...valores })
+      .execute();
   }
 }
 
@@ -100,6 +108,7 @@ async function aplicarEstoque(
   acao: string,
   data: unknown,
   empresaId: string | null,
+  integracaoId: string | null,
 ) {
   const empresa = await resolverEmpresa(ctx, empresaId);
   if (!empresa) return;
@@ -115,11 +124,17 @@ async function aplicarEstoque(
       atualizado_em: new Date(),
     })
     .where('empresa_id', '=', empresa)
+    .where('integracao_id', '=', integracaoId)
     .where('id_bling', '=', estoque.produto.id)
     .execute();
 }
 
-async function aplicarEstoqueVirtual(ctx: WorkerContext, data: unknown, empresaId: string | null) {
+async function aplicarEstoqueVirtual(
+  ctx: WorkerContext,
+  data: unknown,
+  empresaId: string | null,
+  integracaoId: string | null,
+) {
   const empresa = await resolverEmpresa(ctx, empresaId);
   if (!empresa) return;
   const payload = data as {
@@ -144,6 +159,7 @@ async function aplicarEstoqueVirtual(ctx: WorkerContext, data: unknown, empresaI
       atualizado_em: new Date(),
     })
     .where('empresa_id', '=', empresa)
+    .where('integracao_id', '=', integracaoId)
     .where('id_bling', '=', payload.produto.id)
     .execute();
 }

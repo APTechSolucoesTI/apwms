@@ -5,90 +5,161 @@ import type { Resources } from './resources.js';
 import { decryptSecret, encryptSecret } from '@wms/db';
 
 const connectSchema = z.object({
+  /** Nome da conexão: identifica a unidade (ex.: Nadel CNC, Nadel Pneumática). */
+  nome: z.string().trim().min(1).max(80),
   client_id: z.string().min(1),
   client_secret: z.string().min(1),
 });
 
 export function registerBling(app: FastifyInstance, r: Resources) {
+  /**
+   * Lista as conexões Bling da empresa do WMS.
+   *
+   * A Nadel tem três unidades no Bling (CNC, Pneumática e Ferramentas), cada
+   * uma com credencial, token e catálogo próprios. Por isso a listagem é por
+   * conexão, não uma única integração.
+   */
   app.get('/api/integrations/bling', async (req) => {
     const c = requireEmpresa(req.ctx);
-    const row = await r.db
+    const rows = await r.db
       .selectFrom('integracao_bling')
       .select([
         'id',
+        'nome',
         'client_id',
         'conectado_em',
         'atualizado_em',
         'escopos',
         'empresa_bling_id',
+        'empresa_bling_nome',
         'encrypted_access_token',
         'encrypted_client_secret',
       ])
       .where('empresa_id', '=', c.empresaId)
-      .executeTakeFirst();
+      .orderBy('nome', 'asc')
+      .execute();
 
-    // Status real: última sincronização e totais do catálogo.
-    const [ultimaSync, totalProdutos, totalKits, totalAnuncios] = await Promise.all([
+    // Contadores do catálogo e última sync de cada conexão.
+    const [produtosPorConexao, kitsPorConexao, anunciosPorConexao, syncs] = await Promise.all([
+      r.db
+        .selectFrom('produtos')
+        .select(['integracao_id', (eb) => eb.fn.countAll<number>().as('total')])
+        .where('empresa_id', '=', c.empresaId)
+        .groupBy('integracao_id')
+        .execute(),
+      r.db
+        .selectFrom('produtos')
+        .select(['integracao_id', (eb) => eb.fn.countAll<number>().as('total')])
+        .where('empresa_id', '=', c.empresaId)
+        .where('formato', '=', 'E')
+        .groupBy('integracao_id')
+        .execute(),
+      r.db
+        .selectFrom('mlb_sku_map')
+        .select(['integracao_id', (eb) => eb.fn.countAll<number>().as('total')])
+        .where('empresa_id', '=', c.empresaId)
+        .groupBy('integracao_id')
+        .execute(),
       r.db
         .selectFrom('sincronizacao_log')
         .selectAll()
         .where('empresa_id', '=', c.empresaId)
         .where('provedor', '=', 'bling')
         .orderBy('iniciado_em', 'desc')
-        .limit(1)
-        .executeTakeFirst(),
-      r.db
-        .selectFrom('produtos')
-        .select((eb) => eb.fn.countAll<number>().as('total'))
-        .where('empresa_id', '=', c.empresaId)
-        .executeTakeFirst(),
-      r.db
-        .selectFrom('produtos')
-        .select((eb) => eb.fn.countAll<number>().as('total'))
-        .where('empresa_id', '=', c.empresaId)
-        .where('formato', '=', 'E')
-        .executeTakeFirst(),
-      r.db
-        .selectFrom('mlb_sku_map')
-        .select((eb) => eb.fn.countAll<number>().as('total'))
-        .where('empresa_id', '=', c.empresaId)
-        .executeTakeFirst(),
+        .limit(50)
+        .execute(),
     ]);
 
-    return {
+    const contagem = (lista: { integracao_id: string | null; total: number }[], id: string) =>
+      Number(lista.find((item) => item.integracao_id === id)?.total ?? 0);
+
+    const ultimaSyncPorConexao = new Map<string, (typeof syncs)[number]>();
+    for (const sync of syncs) {
+      if (sync.integracao_id && !ultimaSyncPorConexao.has(sync.integracao_id))
+        ultimaSyncPorConexao.set(sync.integracao_id, sync);
+    }
+
+    const conexoes = rows.map((row) => ({
+      id: row.id,
+      nome: row.nome,
+      client_id: row.client_id,
       // Só é "conectado" com access_token válido; um registro sem token não conta.
-      conectado: !!row?.encrypted_access_token,
-      tem_credenciais: !!row?.encrypted_client_secret,
-      autorizacao_pendente: !!row && !row.encrypted_access_token,
-      integracao: row
-        ? {
-            client_id: row.client_id,
-            conectado_em: row.conectado_em,
-            atualizado_em: row.atualizado_em,
-            empresa_bling_id: row.empresa_bling_id,
-            escopos: row.escopos,
-          }
-        : null,
-      ultima_sincronizacao: ultimaSync ?? null,
+      conectado: !!row.encrypted_access_token,
+      tem_credenciais: !!row.encrypted_client_secret,
+      autorizacao_pendente: !row.encrypted_access_token,
+      conectado_em: row.conectado_em,
+      atualizado_em: row.atualizado_em,
+      empresa_bling_id: row.empresa_bling_id,
+      empresa_bling_nome: row.empresa_bling_nome,
+      escopos: row.escopos,
+      ultima_sincronizacao: ultimaSyncPorConexao.get(row.id) ?? null,
       catalogo: {
-        produtos: Number(totalProdutos?.total ?? 0),
-        kits: Number(totalKits?.total ?? 0),
-        anuncios_mlb: Number(totalAnuncios?.total ?? 0),
+        produtos: contagem(produtosPorConexao, row.id),
+        kits: contagem(kitsPorConexao, row.id),
+        anuncios_mlb: contagem(anunciosPorConexao, row.id),
       },
+    }));
+
+    // Totais da empresa, somando todas as conexões.
+    const catalogo = conexoes.reduce(
+      (acc, item) => ({
+        produtos: acc.produtos + item.catalogo.produtos,
+        kits: acc.kits + item.catalogo.kits,
+        anuncios_mlb: acc.anuncios_mlb + item.catalogo.anuncios_mlb,
+      }),
+      { produtos: 0, kits: 0, anuncios_mlb: 0 },
+    );
+
+    return {
+      conexoes,
+      catalogo,
+      // Compatibilidade com a tela anterior: a primeira conexão é a principal.
+      conectado: conexoes.some((item) => item.conectado),
+      tem_credenciais: conexoes.some((item) => item.tem_credenciais),
+      autorizacao_pendente: conexoes.length > 0 && conexoes.every((item) => !item.conectado),
+      ultima_sincronizacao: syncs[0] ?? null,
     };
   });
 
   app.get('/api/integrations/bling/syncs', async (req) => {
     const c = requireEmpresa(req.ctx);
-    const rows = await r.db
+    const { integracaoId } = z
+      .object({ integracaoId: z.string().uuid().optional() })
+      .parse(req.query);
+    const base = r.db
       .selectFrom('sincronizacao_log')
       .selectAll()
       .where('empresa_id', '=', c.empresaId)
-      .where('provedor', '=', 'bling')
+      .where('provedor', '=', 'bling');
+    const rows = await (integracaoId
+      ? base.where('integracao_id', '=', integracaoId)
+      : base
+    )
       .orderBy('iniciado_em', 'desc')
       .limit(20)
       .execute();
     return rows;
+  });
+
+  /** Exclui uma conexão Bling e o catálogo que veio dela. */
+  app.delete('/api/integrations/bling/:id', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const removida = await r.db
+      .deleteFrom('integracao_bling')
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .returning('id')
+      .executeTakeFirst();
+    if (!removida) throw new ApiError(404, 'not_found', 'Conexão Bling não encontrada.');
+    await r.db.insertInto('auditoria').values({
+      empresa_id: c.empresaId,
+      usuario_id: c.userId,
+      acao: 'bling.integracao.removida',
+      entidade_tipo: 'integracao',
+      entidade_id: id,
+    }).execute();
+    return { ok: true };
   });
 
   app.post('/api/integrations/bling/connect', async (req) => {
@@ -128,13 +199,15 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         );
     }
 
-    // Salva o client_secret criptografado associado ao client_id para usar no callback
+    // Salva o client_secret criptografado associado ao client_id para usar no callback.
+    // A chave da conexão é o NOME: cada unidade da Nadel tem sua própria conta no
+    // Bling e, portanto, sua própria credencial.
     const agora = new Date();
     const existente = await r.db
       .selectFrom('integracao_bling')
       .selectAll()
       .where('empresa_id', '=', c.empresaId)
-      .where('client_id', '=', b.client_id)
+      .where('nome', '=', b.nome)
       .executeTakeFirst();
 
     let integracaoId: string;
@@ -143,6 +216,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       await r.db
         .updateTable('integracao_bling')
         .set({
+          client_id: b.client_id,
           encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
           atualizado_em: agora,
         })
@@ -153,6 +227,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         .insertInto('integracao_bling')
         .values({
           empresa_id: c.empresaId,
+          nome: b.nome,
           client_id: b.client_id,
           encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
           atualizado_em: agora,
@@ -258,13 +333,19 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     // Busca dados básicos da empresa no Bling para armazenar company_id
     let empresaBlingId: string | null = null;
+    let empresaBlingNome: string | null = null;
     try {
       const empresaBling = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
         headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       });
       if (empresaBling.ok) {
-        const empresaJson = (await empresaBling.json()) as { data?: { id?: string }; id?: string };
-        empresaBlingId = String(empresaJson.data?.id ?? empresaJson.id ?? '');
+        const empresaJson = (await empresaBling.json()) as {
+          data?: { id?: string; nome?: string };
+          id?: string;
+          nome?: string;
+        };
+        empresaBlingId = String(empresaJson.data?.id ?? empresaJson.id ?? '') || null;
+        empresaBlingNome = (empresaJson.data?.nome ?? empresaJson.nome ?? '') || null;
       }
     } catch {
       // Ignora falha ao buscar empresa, continua sem company_id
@@ -279,7 +360,8 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         encrypted_refresh_token: refreshToken
           ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY)
           : existente.encrypted_refresh_token,
-        empresa_bling_id: empresaBlingId ?? null,
+        empresa_bling_id: empresaBlingId,
+        empresa_bling_nome: empresaBlingNome,
         // conectado_em é o momento da autorização (a tela mostra "Autorizado em ...").
         // A expiração do token é outra informação e fica em atualizado_em.
         conectado_em: agora,
@@ -297,9 +379,10 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     }).execute();
 
     // Dispara sincronização automática de produtos, estoque, estrutura e anúncios
+    // apenas desta conexão: as outras unidades têm catálogos separados.
     const job = await r.queues['wms-sync-bling'].add(
       'sync',
-      { empresaId },
+      { empresaId, integracaoId: state.integracaoId },
       { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
     );
 
@@ -309,6 +392,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 <head><meta charset="utf-8"><title>Bling conectado</title></head>
 <body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center">
   <h2>✅ Bling conectado com sucesso!</h2>
+  <p>Conexão <strong>${existente.nome}</strong>${empresaBlingNome ? ` (${empresaBlingNome})` : ''} autorizada.</p>
   <p>A sincronização de produtos, kits, estoque e anúncios Mercado Livre foi iniciada automaticamente.</p>
   <p>Job de sincronização: <code>${job.id}</code></p>
   <p><a href="/_app/settings/integracao">Ver o status da sincronização</a></p>
@@ -328,11 +412,16 @@ export function registerBling(app: FastifyInstance, r: Resources) {
    */
   app.post('/api/integrations/bling/diagnostico', async (req) => {
     const c = requireAdmin(req.ctx);
-    const row = await r.db
+    const { integracaoId } = z
+      .object({ integracaoId: z.string().uuid().optional() })
+      .parse(req.body ?? {});
+    const base = r.db
       .selectFrom('integracao_bling')
       .selectAll()
-      .where('empresa_id', '=', c.empresaId)
-      .executeTakeFirst();
+      .where('empresa_id', '=', c.empresaId);
+    const row = integracaoId
+      ? await base.where('id', '=', integracaoId).executeTakeFirst()
+      : await base.orderBy('conectado_em', 'desc').executeTakeFirst();
 
     if (!row) throw new ApiError(404, 'nao_integrado', 'Nenhuma integração Bling cadastrada.');
     if (!row.encrypted_client_secret)
@@ -341,7 +430,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       throw new ApiError(
         409,
         'autorizacao_pendente',
-        'A conta ainda não foi autorizada no Bling. Clique em "Conectar Bling" e autorize.',
+        `A conta "${row.nome}" ainda não foi autorizada no Bling. Clique em "Conectar" e autorize.`,
       );
 
     const clientSecret = decryptSecret(row.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
@@ -366,6 +455,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const produtosTexto = await produtosResponse.text();
 
     const diagnostico: Record<string, unknown> = {
+      conexao: row.nome,
       access_token_valido: empresaResponse.ok,
       empresa_status: empresaResponse.status,
       produtos_status: produtosResponse.status,
@@ -458,26 +548,72 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     return diagnostico;
   });
 
+  /**
+   * Sincroniza uma conexão Bling (ou todas, quando não se informa a conexão).
+   * Cada unidade da Nadel tem o seu próprio catálogo, então a sincronização
+   * é escopada por conexão.
+   */
   app.post('/api/integrations/bling/sync', async (req) => {
     const c = requireAdmin(req.ctx);
-    const job = await r.queues['wms-sync-bling'].add('sync', { empresaId: c.empresaId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    const { integracaoId } = z
+      .object({ integracaoId: z.string().uuid().optional() })
+      .parse(req.body ?? {});
+
+    const conexoes = integracaoId
+      ? await r.db
+          .selectFrom('integracao_bling')
+          .select(['id', 'nome'])
+          .where('id', '=', integracaoId)
+          .where('empresa_id', '=', c.empresaId)
+          .execute()
+      : await r.db
+          .selectFrom('integracao_bling')
+          .select(['id', 'nome'])
+          .where('empresa_id', '=', c.empresaId)
+          .where('encrypted_access_token', 'is not', null)
+          .execute();
+
+    if (!conexoes.length)
+      throw new ApiError(404, 'nao_integrado', 'Nenhuma conexão Bling autorizada para sincronizar.');
+
+    const jobs: { integracaoId: string; nome: string; jobId: string | null }[] = [];
+    for (const conexao of conexoes) {
+      const job = await r.queues['wms-sync-bling'].add(
+        'sync',
+        { empresaId: c.empresaId, integracaoId: conexao.id },
+        { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+      );
+      jobs.push({ integracaoId: conexao.id, nome: conexao.nome, jobId: job.id ?? null });
+    }
+
     await r.db.insertInto('auditoria').values({
       empresa_id: c.empresaId,
       usuario_id: c.userId,
       acao: 'bling.sync.solicitado',
       entidade_tipo: 'integracao',
-      metadados: { job_id: job.id ?? null },
+      metadados: { conexoes: jobs.map((j) => j.nome) },
     }).execute();
-    return { ok: true, jobId: job.id ?? null };
+    return { ok: true, jobs };
   });
 
   app.get('/api/produtos', async (req) => {
     const c = requireEmpresa(req.ctx);
-    const { page, pageSize, search } = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().default(20), search: z.string().optional() }).parse(req.query);
+    const { page, pageSize, search, integracaoId } = z
+      .object({
+        page: z.coerce.number().default(1),
+        pageSize: z.coerce.number().default(20),
+        search: z.string().optional(),
+        /** Filtra o catálogo de uma conexão Bling específica. */
+        integracaoId: z.string().uuid().optional(),
+      })
+      .parse(req.query);
     const base = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
+    const porConexao = integracaoId ? base.where('integracao_id', '=', integracaoId) : base;
     const filtrado = search
-      ? base.where((eb) => eb.or([eb('codigo', 'ilike', `%${search}%`), eb('nome', 'ilike', `%${search}%`)]))
-      : base;
+      ? porConexao.where((eb) =>
+          eb.or([eb('codigo', 'ilike', `%${search}%`), eb('nome', 'ilike', `%${search}%`)]),
+        )
+      : porConexao;
     const [items, total] = await Promise.all([
       filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
       filtrado.select((eb) => eb.fn.countAll<number>().as('total')).executeTakeFirst(),

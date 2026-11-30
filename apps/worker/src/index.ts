@@ -70,6 +70,52 @@ const workers = QUEUE_NAMES.map(
 
 log.info(`Worker WMS iniciado. Filas: ${QUEUE_NAMES.join(', ')}`);
 
+/**
+ * Sincronização periódica do catálogo.
+ *
+ * O webhook do Bling é o caminho principal (evento chega e o WMS atualiza na
+ * hora), mas ele depende de o webhook estar cadastrado no painel do Bling e
+ * pode falhar silenciosamente. Esta rotina é a rede de segurança: garante que
+ * o catálogo fique consistente mesmo sem webhook.
+ *
+ * Agenda uma sincronização por CONEXÃO (não por empresa): a Nadel tem três
+ * unidades no Bling e cada uma tem o seu catálogo.
+ */
+async function agendarSincronizacaoPeriodica() {
+  const conexoes = await db
+    .selectFrom('integracao_bling')
+    .select(['id', 'empresa_id', 'nome'])
+    .where('encrypted_access_token', 'is not', null)
+    .execute();
+  if (!conexoes.length) return;
+
+  for (const conexao of conexoes) {
+    await ctx.queues['wms-sync-bling']
+      .upsertJobScheduler(
+        `sync-bling-${conexao.id}`,
+        { every: env.WORKER_SYNC_EVERY_SECONDS * 1000 },
+        {
+          name: 'sync',
+          data: { empresaId: conexao.empresa_id, integracaoId: conexao.id },
+          opts: { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
+        },
+      )
+      .catch((error) =>
+        log.warn({ error, integracaoId: conexao.id }, 'Não foi possível agendar a sincronização periódica'),
+      );
+  }
+  log.info(
+    { conexoes: conexoes.length, aCadaSegundos: env.WORKER_SYNC_EVERY_SECONDS },
+    'Sincronização periódica agendada',
+  );
+}
+
+await agendarSincronizacaoPeriodica();
+// Reagenda ao subir, para que uma reinicialização do worker não apague o job.
+setInterval(() => {
+  void agendarSincronizacaoPeriodica();
+}, env.WORKER_SYNC_EVERY_SECONDS * 1000).unref();
+
 const shutdown = async () => {
   await Promise.all(workers.map((w) => w.close()));
   await redis.quit();

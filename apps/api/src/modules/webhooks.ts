@@ -22,6 +22,21 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
 
   app.post('/api/webhooks/:provedor', async (req, reply) => {
     const { provedor } = envelopeSchema.parse(req.params);
+
+    const envelope = webhookEnvelopeSchema.parse(req.body);
+
+    // Roteia pela empresa do Bling (companyId): a Nadel tem três unidades, cada
+    // uma com sua própria conta e seu próprio webhook. O segredo da assinatura
+    // é o da conexão correspondente.
+    const integracao =
+      provedor === 'bling'
+        ? await r.db
+            .selectFrom('integracao_bling')
+            .select(['id', 'empresa_id', 'nome'])
+            .where('empresa_bling_id', '=', envelope.companyId)
+            .executeTakeFirst()
+        : null;
+
     const config = await r.db
       .selectFrom('config_webhook')
       .select(['segredo', 'ativo', 'eventos'])
@@ -41,8 +56,6 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
         throw new ApiError(401, 'invalid_signature', 'Assinatura do webhook inválida.');
     }
 
-    const envelope = webhookEnvelopeSchema.parse(req.body);
-
     // Idempotência: não reprocessar event_id já visto
     const existente = await r.db
       .selectFrom('webhook_events')
@@ -52,14 +65,19 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
       .executeTakeFirst();
     if (existente) return reply.code(202).send({ ok: true, duplicado: true });
 
-    const empresa = await r.db
-      .selectFrom('empresas')
-      .select('id')
-      .where('slug', '=', 'nadel')
-      .executeTakeFirst();
-    if (!empresa)
-      throw new ApiError(503, 'empresa_nao_configurada', 'Nenhuma empresa configurada para receber webhooks.');
-    const empresaId = empresa.id;
+    // A empresa do WMS vem da conexão Bling (cada unidade pertence a uma
+    // empresa do WMS); sem conexão conocida, cai na empresa padrão.
+    let empresaId = integracao?.empresa_id ?? null;
+    if (!empresaId) {
+      const empresa = await r.db
+        .selectFrom('empresas')
+        .select('id')
+        .where('slug', '=', 'nadel')
+        .executeTakeFirst();
+      if (!empresa)
+        throw new ApiError(503, 'empresa_nao_configurada', 'Nenhuma empresa configurada para receber webhooks.');
+      empresaId = empresa.id;
+    }
 
     await r.db.insertInto('webhook_events').values({
       empresa_id: empresaId,
@@ -81,6 +99,7 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
           companyId: envelope.companyId,
           data: envelope.data,
           empresaId,
+          integracaoId: integracao?.id ?? null,
         },
         { attempts: 5, backoff: { type: 'exponential', delay: 3000 }, jobId: envelope.eventId },
       )
