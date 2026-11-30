@@ -60,19 +60,34 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
 
 > O Bling não expõe rota REST para cadastrar webhook: o registro é feito no painel do aplicativo.
 
-### 2.3 Aplicativo Mercado Livre
+### 2.3 Conectando a conta (dentro do WMS)
+
+Na tela **Configurações → Integrações**, preencha o Client ID e o Client Secret do
+aplicativo Bling e clique em **Conectar Bling**. Você é redirecionado ao Bling, autoriza e
+volta ao WMS. O callback:
+
+1. troca o código por tokens (Basic Auth `client_id:client_secret`);
+2. guarda os tokens criptografados no banco;
+3. dispara a sincronização de produtos, kits, estoque e anúncios MLB automaticamente.
+
+A mesma tela mostra, em tempo real, se o Bling está conectado, quando foi a última
+sincronização, quantos produtos entraram e o erro de cada execução (com o detalhe em JSON).
+
+O botão **Sincronizar Bling** na tela de Produtos repete o processo a qualquer momento.
+
+### 2.4 Aplicativo Mercado Livre
 
 1. Cadastre o aplicativo em https://developers.mercadolivre.com.br/ ("Gestão de aplicações").
 2. URL de redirecionamento: `https://<seu-dominio>/api/integrations/ml/callback`.
 3. Conceda as permissões de estoque/Fulfillment do vendedor.
 4. Cadastre o webhook de operações de estoque (tópico `fbm_stock_operations` ou equivalente) apontando para `https://<seu-dominio>/api/webhooks/ml`.
 
-### 2.4 Primeiro acesso
+### 2.5 Primeiro acesso
 
 1. Suba a aplicação (`docker compose up -d --build` ou `pnpm dev`).
 2. Aplique as migrations e o seed: `pnpm db:migrate` e `pnpm --filter @wms/db seed`.
 3. Entre em Configurações → Integrações, conecte o Bling e o ML e cadastre os webhooks.
-4. Dispare a sincronização do Bling (botão "Sincronizar agora").
+4. Confira no Dashboard se o Bling aparece como "Conectado" e se os produtos chegaram.
 
 ---
 

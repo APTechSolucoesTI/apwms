@@ -27,6 +27,7 @@ export type MlAuth = {
   integrationId: string;
   accessToken: string;
   refreshToken: string | null;
+  clientSecret: string;
   userId: string | null;
 };
 
@@ -37,6 +38,7 @@ type TokenRow = {
   user_id: string | null;
   encrypted_access_token: string | null;
   encrypted_refresh_token: string | null;
+  encrypted_client_secret: string | null;
   escopos: string[] | null;
   conectado_em: Date | null;
   atualizado_em: Date;
@@ -60,6 +62,9 @@ export async function readMlAuth(
     refreshToken: row.encrypted_refresh_token
       ? decryptSecret(row.encrypted_refresh_token, encryptionKey)
       : null,
+    clientSecret: row.encrypted_client_secret
+      ? decryptSecret(row.encrypted_client_secret, encryptionKey)
+      : '',
     userId: row.user_id,
   };
 }
@@ -96,7 +101,7 @@ async function refreshAccessToken(
       encrypted_refresh_token: token.refresh_token
         ? encryptSecret(token.refresh_token, encryptionKey)
         : row.encrypted_refresh_token,
-      escopos: token.scope ? token.scope.split(' ') : null,
+      escopos: token.scope ? token.scope.split(' ') : row.escopos,
       atualizado_em: new Date(),
     })
     .where('id', '=', row.id)

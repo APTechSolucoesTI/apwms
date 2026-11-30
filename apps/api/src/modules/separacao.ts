@@ -108,7 +108,19 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
       .where('id', '=', id)
       .returningAll()
       .executeTakeFirst();
-    // TODO: emitir Socket.IO separacao:item-conferido
+    // Painel e coletores acompanham a separação em tempo real.
+    r.io.to(`remessa:${item.remessa_id}`).emit('separacao:item-conferido', {
+      remessa_id: item.remessa_id,
+      item_id: id,
+      ok: b.ok,
+      qtd_coletada: qtdColetada,
+      status_item: status,
+    });
+    r.io.to(`empresa:${c.empresaId}`).emit('separacao:progresso', {
+      remessa_id: item.remessa_id,
+      item_id: id,
+      status_item: status,
+    });
     return { item: atualizado };
   });
 
@@ -148,6 +160,10 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
       .executeTakeFirst();
     // Iniciar o job de baixa de estoque no Bling (controle de estoque puro).
     await r.queues['wms-separacao'].add('baixa-estoque', { remessaId: id, empresaId: c.empresaId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    r.io.to(`empresa:${c.empresaId}`).emit('remessa:atualizada', {
+      remessa_id: id,
+      status_wms: 'conferido',
+    });
     return { remessa };
   });
 
@@ -164,6 +180,10 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
       .where('id', '=', id)
       .returningAll()
       .executeTakeFirst();
+    r.io.to(`empresa:${c.empresaId}`).emit('remessa:atualizada', {
+      remessa_id: id,
+      status_wms: 'concluido',
+    });
     return { remessa: atualizado };
   });
 }

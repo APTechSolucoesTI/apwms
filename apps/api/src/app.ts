@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { randomUUID } from 'node:crypto';
 import { readEnv, type ApiEnv } from './env.js';
 import { ApiError, type RequestContext } from './authz/context.js';
+import { ZodError } from 'zod';
 import { createDb } from '@wms/db';
 import { Redis } from 'ioredis';
 import { createQueues } from '@wms/db';
@@ -16,6 +17,9 @@ import { registerWebhooks } from './modules/webhooks.js';
 import { registerSeparacao } from './modules/separacao.js';
 import { registerAuth } from './modules/auth.js';
 import { registerStorage } from './modules/storage.js';
+import { contextForToken } from './plugins/auth.js';
+import { installSocket } from './plugins/socket.js';
+import type { Resources } from './modules/resources.js';
 
 export async function buildApp(config: ApiEnv = readEnv()) {
   const app = Fastify({
@@ -44,29 +48,62 @@ export async function buildApp(config: ApiEnv = readEnv()) {
   redis.on('error', () => app.log.warn('Conexão com Redis indisponível.'));
   const queueResources = createQueues(config.REDIS_URL);
 
-  const r = { db, redis, queues: queueResources.queues, env: config };
+  const r = { db, redis, io: null as unknown as Resources['io'], queues: queueResources.queues, env: config };
 
   await app.register(helmet);
   await app.register(sensible);
   await app.register(cookie, { secret: config.SESSION_SECRET });
   await app.register(rateLimit, { max: 100, timeWindow: '1 minute' });
 
-  // Contexto de sessão (simplificado; preenchido nas rotas autenticadas).
+  r.io = installSocket(app, r);
+
+  // Sessão por cookie: o contexto alimenta a autorização de todas as rotas.
   app.addHook('preHandler', async (req) => {
     req.ctx = null;
     const token = req.cookies?.wms_session;
-    if (token) {
-      try {
-        const { contextForToken } = await import('./plugins/auth.js');
-        const ctx = await contextForToken(db, token, req.ip, req.id);
-        req.ctx = ctx ?? null;
-      } catch {
-        req.ctx = null;
-      }
-    }
+    if (!token) return;
+    const ctx = await contextForToken(db, token, req.ip, req.id);
+    req.ctx = ctx;
   });
 
   app.get('/api/health', async () => ({ status: 'ok' }));
+
+  // Erros de domínio saem no formato que o frontend espera: { error: { code, message } }.
+  app.setErrorHandler((error, req, reply) => {
+    if (error instanceof ApiError) {
+      if (error.statusCode >= 500) req.log.error({ err: error }, 'Erro interno');
+      return reply
+        .code(error.statusCode)
+        .send({ error: { code: error.code, message: error.message } });
+    }
+    if (error instanceof ZodError) {
+      return reply.code(400).send({
+        error: {
+          code: 'validation_error',
+          message: 'Dados inválidos.',
+          details: error.issues.reduce<Record<string, string[]>>((acc, issue) => {
+            const campo = issue.path.join('.') || 'geral';
+            (acc[campo] ??= []).push(issue.message);
+            return acc;
+          }, {}),
+        },
+      });
+    }
+    const falhou = error as { statusCode?: number; code?: string; message?: string };
+    const status = typeof falhou.statusCode === 'number' ? falhou.statusCode : 500;
+    if (status >= 500) req.log.error({ err: error }, 'Erro não tratado');
+    return reply.code(status).send({
+      error: {
+        code: falhou.code ?? 'internal_error',
+        message:
+          status >= 500 ? 'Não foi possível concluir a operação.' : (falhou.message ?? 'Erro na requisição.'),
+      },
+    });
+  });
+
+  app.setNotFoundHandler((req, reply) =>
+    reply.code(404).send({ error: { code: 'not_found', message: 'Recurso não encontrado.' } }),
+  );
 
   registerBling(app, r);
   registerMl(app, r);

@@ -22,6 +22,12 @@ export async function handleWebhookBling(ctx: WorkerContext, job: { data: JobDat
     await aplicarEstoqueVirtual(ctx, data, empresaId);
   }
 
+  const empresa = await resolverEmpresa(ctx, empresaId);
+  if (empresa) {
+    // Avisa o painel: o catálogo/estoque mudou no Bling.
+    ctx.io.to(`empresa:${empresa}`).emit('sync:bling', { event });
+  }
+
   if (empresaId) {
     await ctx.db
       .updateTable('webhook_events')

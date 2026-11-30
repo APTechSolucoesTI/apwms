@@ -20,6 +20,11 @@ export const QUEUE_LABELS: Record<QueueName, string> = {
   'baixa-estoque': 'Baixa de estoque (Bling)',
 } as const;
 
+// Redis Pub/Sub não isola bancos lógicos; o canal inclui o banco da conexão.
+// API e worker precisam do mesmo prefixo para o Socket.IO receber os eventos.
+export const socketRedisKey = (redisUrl: string): string =>
+  'wms:socket:' + (redisUrl.match(/\/(\d+)(?:[?#]|$)/)?.[1] ?? '0');
+
 export const PAGE_SIZES = [10, 20, 30, 50, 100] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
 

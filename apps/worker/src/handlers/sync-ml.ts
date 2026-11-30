@@ -44,22 +44,73 @@ const TIPOS_INBOUND = ['INBOUND_RECEPTION', 'INBOUND', 'RECEPTION'];
 export async function handleSyncMl(ctx: WorkerContext, job: { data?: { empresaId?: string } }) {
   const empresaId = job.data?.empresaId;
   if (!empresaId) throw new Error('Sync ML exige empresaId.');
-  const auth = await readMlAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
-  if (!auth) throw new Error('Integração Mercado Livre não conectada para esta empresa.');
-  const client = new MlClient(ctx.db, auth, '', ctx.env.CREDENTIALS_ENCRYPTION_KEY);
 
-  const sellerId = auth.userId;
-  if (!sellerId) throw new Error('Usuário do Mercado Livre não identificado na integração.');
+  const logRow = await ctx.db
+    .insertInto('sincronizacao_log')
+    .values({ empresa_id: empresaId, provedor: 'ml', tipo: 'remessas', status: 'processando' })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  const logId = logRow.id;
+  const inicio = Date.now();
 
-  const operacoes = await listarOperacoes(ctx, client, sellerId);
-  let importadas = 0;
-  for (const operacao of operacoes) {
-    await importarOperacao(ctx, client, empresaId, operacao);
-    importadas += 1;
+  const finalizar = async (
+    status: 'concluido' | 'erro',
+    dados: { sincronizados?: number; erros?: number; erro?: string; detalhes?: Record<string, unknown> },
+  ) => {
+    await ctx.db
+      .updateTable('sincronizacao_log')
+      .set({
+        status,
+        total_sincronizado: dados.sincronizados ?? 0,
+        total_erro: dados.erros ?? 0,
+        erro: dados.erro ?? null,
+        detalhes: { ...(dados.detalhes ?? {}), duracao_ms: Date.now() - inicio },
+        finalizado_em: new Date(),
+      })
+      .where('id', '=', logId)
+      .execute()
+      .catch(() => undefined);
+  };
+
+  try {
+    const auth = await readMlAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+    if (!auth) throw new Error('Integração Mercado Livre não conectada para esta empresa.');
+    const client = new MlClient(ctx.db, auth, auth.clientSecret, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+
+    const sellerId = auth.userId;
+    if (!sellerId) throw new Error('Usuário do Mercado Livre não identificado na integração.');
+
+    const operacoes = await listarOperacoes(ctx, client, sellerId);
+    let importadas = 0;
+    let erros = 0;
+    const amostras: string[] = [];
+    for (const operacao of operacoes) {
+      try {
+        await importarOperacao(ctx, client, empresaId, operacao);
+        importadas += 1;
+      } catch (error) {
+        erros += 1;
+        const mensagem = error instanceof Error ? error.message : String(error);
+        if (amostras.length < 5) amostras.push(mensagem);
+      }
+    }
+
+    await finalizar(erros > 0 ? 'erro' : 'concluido', {
+      sincronizados: importadas,
+      erros,
+      erro: erros > 0 ? `${erros} remessa(s) com erro.` : undefined,
+      detalhes: { operacoes_encontradas: operacoes.length, amostras_erro: amostras },
+    });
+
+    ctx.log.info({ empresaId, operacoes: importadas, erros }, 'Sync ML concluído');
+    ctx.io.to(`empresa:${empresaId}`).emit('sync:ml', { operacoes: importadas, erros });
+    return { operacoes: importadas, erros };
+  } catch (error) {
+    const mensagem = error instanceof Error ? error.message : String(error);
+    await finalizar('erro', { erros: 1, erro: mensagem });
+    ctx.log.error({ empresaId, error: mensagem }, 'Sync ML falhou');
+    throw error;
   }
-
-  ctx.log.info({ empresaId, operacoes: importadas }, 'Sync ML concluído');
-  return { operacoes: importadas };
 }
 
 async function listarOperacoes(

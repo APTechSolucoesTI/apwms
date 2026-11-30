@@ -1,9 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
 import type { Kysely } from 'kysely';
 import type { DB } from '@wms/db';
-import type { ApiEnv } from '../env.js';
-import { ApiError, type RequestContext } from '../authz/context.js';
+import type { RequestContext } from '../authz/context.js';
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 export const newToken = () => randomBytes(32).toString('base64url');
@@ -46,8 +44,4 @@ export async function createSession(
     .values({ usuario_id: usuarioId, token_hash: hashToken(token), expires_at: expiresAt, empresa_id: empresaId })
     .execute();
   return token;
-}
-
-export function installAuth(_app: FastifyInstance, _env: ApiEnv): void {
-  // placeholder; hooks reais são registrados no app.ts
 }

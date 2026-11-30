@@ -2,15 +2,15 @@ import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { LayoutDashboard, Package, CheckCircle2, Bell, Settings, LogOut, Menu, X } from 'lucide-react';
+import { LayoutDashboard, Package, CheckCircle2, ScanLine, Settings, LogOut, Menu, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { ScrollArea } from '@/components/ui/scroll-area';
+import { useRealtimeInvalidation } from '@/hooks/use-realtime';
 
 const navigation = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/produtos', label: 'Produtos', icon: Package },
   { to: '/full', label: 'Full', icon: CheckCircle2 },
-  { to: '/coletor', label: 'Coletor', icon: Bell },
+  { to: '/coletor', label: 'Coletor', icon: ScanLine },
   { to: '/settings/integracao', label: 'Integrações', icon: Settings },
 ] as const;
 
@@ -19,6 +19,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const [signingOut, setSigningOut] = useState(false);
+  useRealtimeInvalidation();
 
   async function signOut() {
     setSigningOut(true);
@@ -87,7 +88,7 @@ export function AppShell() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Alternar menu"
+              aria-label="Recolher menu"
               className={`rounded-md p-2 text-sidebar-foreground hover:bg-secondary ${sidebarOpen ? 'hidden lg:block' : ''}`}
               onClick={() => setSidebarOpen(false)}
             >
@@ -95,13 +96,13 @@ export function AppShell() {
             </button>
             <button
               type="button"
-              aria-label="Abrir menu"
-              className={`rounded-md p-2 text-sidebar-foreground hover:bg-secondary ${sidebarOpen ? 'hidden' : 'hidden lg:block'}`}
+              aria-label="Expandir menu"
+              className={`rounded-md p-2 text-sidebar-foreground hover:bg-secondary ${sidebarOpen ? 'hidden' : 'block'}`}
               onClick={() => setSidebarOpen(true)}
             >
               <Menu className="size-5" aria-hidden="true" />
             </button>
-            <span className="font-semibold text-sm">{sidebarOpen ? 'Nadel WMS' : 'WMS'}</span>
+            <span className="font-semibold text-sm">Nadel WMS</span>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm">Perfil</Button>

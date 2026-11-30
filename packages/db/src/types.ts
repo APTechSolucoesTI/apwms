@@ -166,6 +166,7 @@ export interface IntegracaoBling {
   client_id: Required<string>;
   encrypted_access_token: Nullable<string>;
   encrypted_refresh_token: Nullable<string>;
+  encrypted_client_secret: Nullable<string>;
   escopos: Nullable<string[]>;
   empresa_bling_id: Nullable<string>;
   conectado_em: Nullable<Date>;
@@ -179,6 +180,7 @@ export interface IntegracaoMl {
   user_id: Nullable<string>;
   encrypted_access_token: Nullable<string>;
   encrypted_refresh_token: Nullable<string>;
+  encrypted_client_secret: Nullable<string>;
   escopos: Nullable<string[]>;
   conectado_em: Nullable<Date>;
   atualizado_em: Generated<Date>;
@@ -207,6 +209,22 @@ export interface WebhookEvents {
   tentativas: WithDefault<number>;
   erro: Nullable<string>;
   criado_em: Generated<Date>;
+}
+
+export interface SincronizacaoLog {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  provedor: Required<string>;
+  tipo: Required<string>;
+  status: WithDefault<string>;
+  total_encontrado: WithDefault<number>;
+  total_sincronizado: WithDefault<number>;
+  total_erro: WithDefault<number>;
+  detalhes: WithDefault<Json>;
+  erro: Nullable<string>;
+  iniciado_em: Generated<Date>;
+  finalizado_em: Nullable<Date>;
+  duracao_ms: Nullable<number>;
 }
 
 export interface Auditoria {
@@ -244,6 +262,7 @@ export interface DB {
   integracao_ml: IntegracaoMl;
   config_webhook: ConfigWebhook;
   webhook_events: WebhookEvents;
+  sincronizacao_log: SincronizacaoLog;
   auditoria: Auditoria;
   schema_migrations: SchemaMigrations;
 }

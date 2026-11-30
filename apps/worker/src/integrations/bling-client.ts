@@ -50,6 +50,7 @@ type TokenRow = {
   client_id: string;
   encrypted_access_token: string | null;
   encrypted_refresh_token: string | null;
+  encrypted_client_secret: string | null;
   escopos: string[] | null;
   empresa_bling_id: string | null;
   conectado_em: Date | null;
@@ -75,7 +76,9 @@ export async function readBlingAuth(
       ? decryptSecret(row.encrypted_refresh_token, encryptionKey)
       : null,
     clientId: row.client_id,
-    clientSecret: '',
+    clientSecret: row.encrypted_client_secret
+      ? decryptSecret(row.encrypted_client_secret, encryptionKey)
+      : '',
     idLoja: null,
   };
 }
@@ -89,11 +92,19 @@ async function refreshAccessToken(
   if (!row.encrypted_refresh_token) throw new BlingApiError(401, 'refresh_token ausente');
   const refreshToken = decryptSecret(row.encrypted_refresh_token, encryptionKey);
   const url = new URL(BLING_TOKEN_URL);
-  url.searchParams.set('grant_type', 'refresh_token');
-  url.searchParams.set('client_id', row.client_id);
-  url.searchParams.set('client_secret', clientSecret);
-  url.searchParams.set('refresh_token', refreshToken);
-  const response = await fetch(url, { method: 'POST' });
+  const params = new URLSearchParams();
+  params.set('grant_type', 'refresh_token');
+  params.set('refresh_token', refreshToken);
+  // O Bling exige Basic Auth (client_id:client_secret) na renovação.
+  const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Authorization: `Basic ${basicAuth}`,
+    },
+    body: params,
+  });
   if (!response.ok) throw new BlingApiError(response.status, 'Falha ao renovar token do Bling');
   const token = (await response.json()) as BlingToken;
   await db

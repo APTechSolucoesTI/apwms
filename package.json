@@ -20,8 +20,7 @@
     "db:migrate": "pnpm --filter @wms/db migrate",
     "db:seed": "pnpm --filter @wms/db seed",
     "docker:up": "docker compose up -d --build",
-    "setup": "powershell -ExecutionPolicy Bypass -File scripts/setup.ps1",
-    "postinstall": "pnpm --filter @wms/shared build && pnpm --filter @wms/db build"
+    "setup": "powershell -ExecutionPolicy Bypass -File scripts/setup.ps1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,9 +1,10 @@
 import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
+import { Emitter } from '@socket.io/redis-emitter';
 import { createDb, createQueues, Storage } from '@wms/db';
 import { readEnv } from './env.js';
-import { QUEUE_NAMES } from '@wms/shared';
+import { QUEUE_NAMES, socketRedisKey } from '@wms/shared';
 import type { WorkerContext } from './context.js';
 import { handleSyncBling } from './handlers/sync-bling.js';
 import { handleSyncMl } from './handlers/sync-ml.js';
@@ -22,8 +23,11 @@ const db = createDb(env.DATABASE_URL);
 const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const queues = createQueues(env.REDIS_URL);
 const storage = new Storage(env.STORAGE_DIR, db);
+// Emissor compartilhado: o worker avisa a API, que distribui aos navegadores conectados.
+// O prefixo precisa ser idêntico ao da API (socketRedisKey).
+const io = new Emitter(redis, { key: socketRedisKey(env.REDIS_URL) });
 
-const ctx: WorkerContext = { db, redis, queues: queues.queues, env, log, storage };
+const ctx: WorkerContext = { db, redis, queues: queues.queues, io, env, log, storage };
 
 const handlers: Record<string, (c: WorkerContext, job: any) => Promise<unknown>> = {
   'wms-sync-bling': handleSyncBling,

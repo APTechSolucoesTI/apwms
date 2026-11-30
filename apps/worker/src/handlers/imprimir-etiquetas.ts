@@ -27,7 +27,7 @@ export async function handleImprimirEtiquetas(ctx: WorkerContext, job: { data: J
 
   const auth = await readMlAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
   if (!auth) throw new Error('Integração Mercado Livre não conectada.');
-  const client = new MlClient(ctx.db, auth, '', ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+  const client = new MlClient(ctx.db, auth, auth.clientSecret, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
 
   for (const rota of ROTAS_ETIQUETAS) {
     const path = rota(remessa.id_remessa_ml);

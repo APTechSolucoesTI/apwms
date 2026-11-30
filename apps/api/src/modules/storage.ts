@@ -3,8 +3,6 @@ import { Storage } from '@wms/db';
 import { requireEmpresa, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
 
-const TIPOS = new Set(['application/pdf', 'application/octet-stream', 'text/plain', 'image/png', 'image/jpeg']);
-
 export function registerStorage(app: FastifyInstance, r: Resources) {
   const storage = new Storage(r.env.STORAGE_DIR, r.db);
 
@@ -15,6 +13,9 @@ export function registerStorage(app: FastifyInstance, r: Resources) {
     try {
       const stream = await storage.read(relativePath);
       reply.header('Cache-Control', 'private, max-age=60');
+      // Etiquetas do ML são PDF ou ZPL; servimos como anexo para abrir/imprimir.
+      if (relativePath.endsWith('.pdf')) reply.header('Content-Type', 'application/pdf');
+      else if (relativePath.endsWith('.zpl')) reply.header('Content-Type', 'text/plain; charset=utf-8');
       return reply.send(stream);
     } catch {
       throw new ApiError(404, 'not_found', 'Arquivo não encontrado.');

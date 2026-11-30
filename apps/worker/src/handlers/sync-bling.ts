@@ -16,9 +16,8 @@ type BlingProduto = {
   imagemURL?: string;
   unidade?: string;
   gtin?: string;
-  gtinEmbalagem?: string;
   categoria?: { id: number };
-  tributacao?: { ncm?: string; grupoProduto?: { id: number } };
+  tributacao?: { ncm?: string };
   estoque?: {
     minimo?: number;
     maximo?: number;
@@ -37,7 +36,6 @@ type BlingSaldo = {
   produto: { id: number; codigo?: string };
   saldoFisicoTotal: number;
   saldoVirtualTotal: number;
-  depositos?: { id: number; saldoFisico?: number; saldoVirtual?: number }[];
 };
 
 type BlingDeposito = { id: number; descricao: string; situacao: number; padrao: boolean };
@@ -59,54 +57,188 @@ type BlingAnuncioDetalhe = {
 const PAGINA = 100;
 const LOTE_SALDOS = 100;
 
+type Contadores = {
+  depositos: number;
+  produtos: number;
+  kits: number;
+  componentes: number;
+  saldos: number;
+  anuncios: number;
+  erros: number;
+  amostrasErro: string[];
+};
+
+async function abrirLog(ctx: WorkerContext, empresaId: string, tipo: string): Promise<string> {
+  const row = await ctx.db
+    .insertInto('sincronizacao_log')
+    .values({ empresa_id: empresaId, provedor: 'bling', tipo, status: 'processando' })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return row.id;
+}
+
+async function fecharLog(
+  ctx: WorkerContext,
+  logId: string,
+  status: 'concluido' | 'erro',
+  dados: {
+    encontrados?: number;
+    sincronizados?: number;
+    erros?: number;
+    detalhes?: Record<string, unknown>;
+    erro?: string;
+  },
+) {
+  await ctx.db
+    .updateTable('sincronizacao_log')
+    .set({
+      status,
+      total_encontrado: dados.encontrados ?? 0,
+      total_sincronizado: dados.sincronizados ?? 0,
+      total_erro: dados.erros ?? 0,
+      detalhes: dados.detalhes ?? {},
+      erro: dados.erro ?? null,
+      finalizado_em: new Date(),
+    })
+    .where('id', '=', logId)
+    .execute()
+    .catch(() => undefined);
+}
+
 export async function handleSyncBling(ctx: WorkerContext, job: { data?: { empresaId?: string } }) {
   const empresaId = job.data?.empresaId;
   if (!empresaId) throw new Error('Sync Bling exige empresaId.');
-  const auth = await readBlingAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
-  if (!auth) throw new Error('Integração Bling não conectada para esta empresa.');
-  const client = new BlingClient(ctx.db, auth, '', ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+  const logId = await abrirLog(ctx, empresaId, 'tudo');
+  const inicio = Date.now();
+  const contadores: Contadores = {
+    depositos: 0,
+    produtos: 0,
+    kits: 0,
+    componentes: 0,
+    saldos: 0,
+    anuncios: 0,
+    erros: 0,
+    amostrasErro: [],
+  };
 
-  await syncDepositos(ctx, client, empresaId);
-  const produtos = await syncProdutos(ctx, client, empresaId);
-  await syncEstruturas(ctx, client, empresaId, produtos);
-  await syncSaldos(ctx, client, empresaId, produtos);
-  await syncAnuncios(ctx, client, empresaId);
+  const registrarErro = (mensagem: string) => {
+    contadores.erros += 1;
+    if (contadores.amostrasErro.length < 5) contadores.amostrasErro.push(mensagem);
+  };
 
-  ctx.log.info({ empresaId, produtos: produtos.length }, 'Sync Bling concluído');
-  return { produtos: produtos.length };
-}
+  try {
+    const auth = await readBlingAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+    if (!auth) throw new Error('Integração Bling não conectada para esta empresa.');
+    const client = new BlingClient(ctx.db, auth, auth.clientSecret, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
 
-async function syncDepositos(ctx: WorkerContext, client: BlingClient, empresaId: string) {
-  const depositos = await client.data<BlingDeposito[]>('/depositos', { query: { limite: 100 } });
-  for (const deposito of depositos ?? []) {
-    await ctx.db
-      .insertInto('depositos')
-      .values({
-        empresa_id: empresaId,
-        descricao: deposito.descricao,
-        padrao: deposito.padrao ?? false,
-        ativo: deposito.situacao === 1,
-      })
-      .execute()
-      .catch(() =>
-        ctx.db
-          .updateTable('depositos')
-          .set({ descricao: deposito.descricao, padrao: deposito.padrao ?? false, ativo: deposito.situacao === 1 })
-          .where('empresa_id', '=', empresaId)
-          .where('descricao', '=', deposito.descricao)
-          .execute(),
-      );
+    await syncDepositos(ctx, client, empresaId, contadores, registrarErro);
+    const produtos = await syncProdutos(ctx, client, empresaId, contadores, registrarErro);
+    await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro);
+    await syncSaldos(ctx, client, empresaId, produtos, contadores, registrarErro);
+    await syncAnuncios(ctx, client, empresaId, contadores, registrarErro);
+
+    await fecharLog(ctx, logId, contadores.erros > 0 ? 'erro' : 'concluido', {
+      encontrados: produtos.length,
+      sincronizados: contadores.produtos,
+      erros: contadores.erros,
+      erro: contadores.erros > 0 ? `${contadores.erros} erro(s) durante a sincronização.` : undefined,
+      detalhes: {
+        depositos: contadores.depositos,
+        produtos: contadores.produtos,
+        kits_com_composicao: contadores.kits,
+        componentes: contadores.componentes,
+        saldos_atualizados: contadores.saldos,
+        anuncios_mlb: contadores.anuncios,
+        amostras_erro: contadores.amostrasErro,
+        duracao_ms: Date.now() - inicio,
+      },
+    });
+
+    ctx.log.info({ empresaId, ...contadores, amostrasErro: undefined }, 'Sync Bling concluído');
+    ctx.io.to(`empresa:${empresaId}`).emit('sync:bling', {
+      produtos: contadores.produtos,
+      erros: contadores.erros,
+    });
+    return { produtos: contadores.produtos, erros: contadores.erros };
+  } catch (error) {
+    const mensagem = error instanceof Error ? error.message : String(error);
+    await fecharLog(ctx, logId, 'erro', {
+      erros: contadores.erros + 1,
+      erro: mensagem,
+      detalhes: {
+        depositos: contadores.depositos,
+        produtos: contadores.produtos,
+        kits_com_composicao: contadores.kits,
+        componentes: contadores.componentes,
+        saldos_atualizados: contadores.saldos,
+        anuncios_mlb: contadores.anuncios,
+        amostras_erro: contadores.amostrasErro,
+        duracao_ms: Date.now() - inicio,
+      },
+    });
+    ctx.log.error({ empresaId, error: mensagem }, 'Sync Bling falhou');
+    throw error;
   }
 }
 
-async function syncProdutos(ctx: WorkerContext, client: BlingClient, empresaId: string): Promise<BlingProduto[]> {
+async function syncDepositos(
+  ctx: WorkerContext,
+  client: BlingClient,
+  empresaId: string,
+  contadores: Contadores,
+  registrarErro: (m: string) => void,
+) {
+  try {
+    const depositos = await client.data<BlingDeposito[]>('/depositos', { query: { limite: 100 } });
+    for (const deposito of depositos ?? []) {
+      await ctx.db
+        .insertInto('depositos')
+        .values({
+          empresa_id: empresaId,
+          descricao: deposito.descricao,
+          padrao: deposito.padrao ?? false,
+          ativo: deposito.situacao === 1,
+        })
+        .execute()
+        .catch(() =>
+          ctx.db
+            .updateTable('depositos')
+            .set({
+              descricao: deposito.descricao,
+              padrao: deposito.padrao ?? false,
+              ativo: deposito.situacao === 1,
+            })
+            .where('empresa_id', '=', empresaId)
+            .where('descricao', '=', deposito.descricao)
+            .execute(),
+        );
+      contadores.depositos += 1;
+    }
+  } catch (error) {
+    registrarErro(`depósitos: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function syncProdutos(
+  ctx: WorkerContext,
+  client: BlingClient,
+  empresaId: string,
+  contadores: Contadores,
+  registrarErro: (m: string) => void,
+): Promise<BlingProduto[]> {
   const produtos: BlingProduto[] = [];
   let pagina = 1;
   for (;;) {
-    const page = await client.data<BlingProduto[]>('/produtos', {
-      query: { pagina, limite: PAGINA, criterio: 5 },
-    });
-    const lote = Array.isArray(page) ? page : [];
+    let lote: BlingProduto[] = [];
+    try {
+      const page = await client.data<BlingProduto[]>('/produtos', {
+        query: { pagina, limite: PAGINA, criterio: 5 },
+      });
+      lote = Array.isArray(page) ? page : [];
+    } catch (error) {
+      registrarErro(`produtos (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`);
+      break;
+    }
     produtos.push(...lote);
     if (lote.length < PAGINA) break;
     pagina += 1;
@@ -114,38 +246,45 @@ async function syncProdutos(ctx: WorkerContext, client: BlingClient, empresaId: 
   }
 
   for (const produto of produtos) {
-    const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
-    const valores = {
-      id_bling: produto.id,
-      codigo,
-      nome: produto.nome,
-      tipo: produto.tipo || 'P',
-      situacao: produto.situacao || 'A',
-      formato: produto.formato || 'S',
-      unidade: produto.unidade ?? null,
-      gtin: produto.gtin ?? null,
-      preco: produto.preco ?? null,
-      preco_custo: produto.precoCusto ?? null,
-      ncm: produto.tributacao?.ncm ?? null,
-      categoria_id: produto.categoria?.id ?? null,
-      imagem_url: produto.imagemURL ?? null,
-      descricao_curta: produto.descricaoCurta ?? null,
-      descricao_complementar: produto.descricaoComplementar ?? null,
-      localizacao_wms: produto.estoque?.localizacao ?? null,
-      estoque_minimo: produto.estoque?.minimo ?? 0,
-      estoque_maximo: produto.estoque?.maximo ?? 0,
-      atualizado_em: new Date(),
-    };
-    const existente = await ctx.db
-      .selectFrom('produtos')
-      .select('id')
-      .where('empresa_id', '=', empresaId)
-      .where('id_bling', '=', produto.id)
-      .executeTakeFirst();
-    if (existente) {
-      await ctx.db.updateTable('produtos').set(valores).where('id', '=', existente.id).execute();
-    } else {
-      await ctx.db.insertInto('produtos').values({ empresa_id: empresaId, ...valores }).execute();
+    try {
+      const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
+      const valores = {
+        id_bling: produto.id,
+        codigo,
+        nome: produto.nome,
+        tipo: produto.tipo || 'P',
+        situacao: produto.situacao || 'A',
+        formato: produto.formato || 'S',
+        unidade: produto.unidade ?? null,
+        gtin: produto.gtin ?? null,
+        preco: produto.preco ?? null,
+        preco_custo: produto.precoCusto ?? null,
+        ncm: produto.tributacao?.ncm ?? null,
+        categoria_id: produto.categoria?.id ?? null,
+        imagem_url: produto.imagemURL ?? null,
+        descricao_curta: produto.descricaoCurta ?? null,
+        descricao_complementar: produto.descricaoComplementar ?? null,
+        localizacao_wms: produto.estoque?.localizacao ?? null,
+        estoque_minimo: produto.estoque?.minimo ?? 0,
+        estoque_maximo: produto.estoque?.maximo ?? 0,
+        atualizado_em: new Date(),
+      };
+      const existente = await ctx.db
+        .selectFrom('produtos')
+        .select('id')
+        .where('empresa_id', '=', empresaId)
+        .where('id_bling', '=', produto.id)
+        .executeTakeFirst();
+      if (existente) {
+        await ctx.db.updateTable('produtos').set(valores).where('id', '=', existente.id).execute();
+      } else {
+        await ctx.db.insertInto('produtos').values({ empresa_id: empresaId, ...valores }).execute();
+      }
+      contadores.produtos += 1;
+    } catch (error) {
+      registrarErro(
+        `produto ${produto.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
   return produtos;
@@ -156,6 +295,8 @@ async function syncEstruturas(
   client: BlingClient,
   empresaId: string,
   produtos: BlingProduto[],
+  contadores: Contadores,
+  registrarErro: (m: string) => void,
 ) {
   const kits = produtos.filter((p) => p.formato === 'E');
   for (const kit of kits) {
@@ -164,48 +305,61 @@ async function syncEstruturas(
       estrutura = await client.data<BlingEstrutura>(`/produtos/estruturas/${kit.id}`);
     } catch (error) {
       if (isBlingApiError(error) && error.statusCode === 404) continue;
-      throw error instanceof Error ? error : new Error(String(error));
+      registrarErro(`estrutura ${kit.id}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
     }
     if (!estrutura?.componentes?.length) continue;
 
-    const pai = await ctx.db
-      .selectFrom('produtos')
-      .select('id')
-      .where('empresa_id', '=', empresaId)
-      .where('id_bling', '=', kit.id)
-      .executeTakeFirst();
-    if (!pai) continue;
-
-    await ctx.db.deleteFrom('produto_composicoes').where('produto_pai_id', '=', pai.id).execute();
-
-    // Produto com composição é separado item a item no coletor.
-    await ctx.db
-      .updateTable('produtos')
-      .set({ modo_separacao: 'kit', atualizado_em: new Date() })
-      .where('id', '=', pai.id)
-      .execute();
-
-    for (const componente of estrutura.componentes) {
-      const componenteId = componente.produto?.id;
-      if (!componenteId) continue;
-      const filho = await ctx.db
+    try {
+      const pai = await ctx.db
         .selectFrom('produtos')
         .select('id')
         .where('empresa_id', '=', empresaId)
-        .where('id_bling', '=', componenteId)
+        .where('id_bling', '=', kit.id)
         .executeTakeFirst();
-      if (!filho) continue; // componente ainda não sincronizado; será preenchido na próxima rodada
+      if (!pai) continue;
+
+      await ctx.db.deleteFrom('produto_composicoes').where('produto_pai_id', '=', pai.id).execute();
+
+      // Produto com composição é separado item a item no coletor.
       await ctx.db
-        .insertInto('produto_composicoes')
-        .values({
-          produto_pai_id: pai.id,
-          componente_id: filho.id,
-          quantidade: componente.quantidade ?? 1,
-          tipo_estoque: estrutura.tipoEstoque ?? 'F',
-          lancamento_estoque: estrutura.lancamentoEstoque ?? 'A',
-        })
-        .onConflict((oc) => oc.columns(['produto_pai_id', 'componente_id']).doUpdateSet({ quantidade: componente.quantidade ?? 1 }))
+        .updateTable('produtos')
+        .set({ modo_separacao: 'kit', atualizado_em: new Date() })
+        .where('id', '=', pai.id)
         .execute();
+
+      let componentesDoKit = 0;
+      for (const componente of estrutura.componentes) {
+        const componenteId = componente.produto?.id;
+        if (!componenteId) continue;
+        const filho = await ctx.db
+          .selectFrom('produtos')
+          .select('id')
+          .where('empresa_id', '=', empresaId)
+          .where('id_bling', '=', componenteId)
+          .executeTakeFirst();
+        if (!filho) continue; // componente ainda não sincronizado
+        await ctx.db
+          .insertInto('produto_composicoes')
+          .values({
+            produto_pai_id: pai.id,
+            componente_id: filho.id,
+            quantidade: componente.quantidade ?? 1,
+            tipo_estoque: estrutura.tipoEstoque ?? 'F',
+            lancamento_estoque: estrutura.lancamentoEstoque ?? 'A',
+          })
+          .onConflict((oc) =>
+            oc
+              .columns(['produto_pai_id', 'componente_id'])
+              .doUpdateSet({ quantidade: componente.quantidade ?? 1 }),
+          )
+          .execute();
+        componentesDoKit += 1;
+      }
+      contadores.kits += 1;
+      contadores.componentes += componentesDoKit;
+    } catch (error) {
+      registrarErro(`composição ${kit.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -215,24 +369,40 @@ async function syncSaldos(
   client: BlingClient,
   empresaId: string,
   produtos: BlingProduto[],
+  contadores: Contadores,
+  registrarErro: (m: string) => void,
 ) {
   const ids = produtos.map((p) => p.id);
   for (let i = 0; i < ids.length; i += LOTE_SALDOS) {
     const lote = ids.slice(i, i + LOTE_SALDOS);
-    const saldos = await client.data<BlingSaldo[]>('/estoques/saldos', {
-      query: { 'idsProdutos[]': lote },
-    });
-    for (const saldo of saldos ?? []) {
-      await ctx.db
-        .updateTable('produtos')
-        .set({
-          saldo_fisico: saldo.saldoFisicoTotal ?? 0,
-          saldo_virtual: saldo.saldoVirtualTotal ?? 0,
-          atualizado_em: new Date(),
-        })
-        .where('empresa_id', '=', empresaId)
-        .where('id_bling', '=', saldo.produto.id)
-        .execute();
+    let saldos: BlingSaldo[] = [];
+    try {
+      const resposta = await client.data<BlingSaldo[]>('/estoques/saldos', {
+        query: { 'idsProdutos[]': lote },
+      });
+      saldos = Array.isArray(resposta) ? resposta : [];
+    } catch (error) {
+      registrarErro(`saldos (lote ${i / LOTE_SALDOS + 1}): ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    for (const saldo of saldos) {
+      try {
+        await ctx.db
+          .updateTable('produtos')
+          .set({
+            saldo_fisico: saldo.saldoFisicoTotal ?? 0,
+            saldo_virtual: saldo.saldoVirtualTotal ?? 0,
+            atualizado_em: new Date(),
+          })
+          .where('empresa_id', '=', empresaId)
+          .where('id_bling', '=', saldo.produto.id)
+          .execute();
+        contadores.saldos += 1;
+      } catch (error) {
+        registrarErro(
+          `saldo produto ${saldo.produto.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
   }
 }
@@ -241,52 +411,77 @@ async function syncSaldos(
  * Mapeia anúncios do Mercado Livre (vinculados no Bling) ao SKU do produto.
  * Listagem traz o MLB em anuncioLoja.id; o detalhe traz produto.id (Bling).
  */
-async function syncAnuncios(ctx: WorkerContext, client: BlingClient, empresaId: string) {
+async function syncAnuncios(
+  ctx: WorkerContext,
+  client: BlingClient,
+  empresaId: string,
+  contadores: Contadores,
+  registrarErro: (m: string) => void,
+) {
   let pagina = 1;
   for (;;) {
-    const anuncios = await client.data<BlingAnuncioList[]>('/anuncios', {
-      query: { tipoIntegracao: 'MercadoLivre', pagina, limite: PAGINA },
-    });
-    const lote = Array.isArray(anuncios) ? anuncios : [];
-    if (!lote.length) break;
+    let anuncios: BlingAnuncioList[] = [];
+    try {
+      const resposta = await client.data<BlingAnuncioList[]>('/anuncios', {
+        query: { tipoIntegracao: 'MercadoLivre', pagina, limite: PAGINA },
+      });
+      anuncios = Array.isArray(resposta) ? resposta : [];
+    } catch (error) {
+      registrarErro(`anúncios (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`);
+      break;
+    }
+    if (!anuncios.length) break;
 
-    for (const anuncio of lote) {
+    for (const anuncio of anuncios) {
       const mlbId = anuncio.anuncioLoja?.id;
       if (!mlbId) continue;
       let produtoBlingId: number | undefined;
       try {
         const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`);
         produtoBlingId = detalhe?.produto?.id;
-      } catch {
-        // anúncio sem detalhe disponível: mantém apenas o MLB
+      } catch (error) {
+        registrarErro(
+          `anúncio ${anuncio.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
       }
       if (!produtoBlingId) continue;
 
-      const produto = await ctx.db
-        .selectFrom('produtos')
-        .select(['id', 'codigo'])
-        .where('empresa_id', '=', empresaId)
-        .where('id_bling', '=', produtoBlingId)
-        .executeTakeFirst();
-      if (!produto) continue;
+      try {
+        const produto = await ctx.db
+          .selectFrom('produtos')
+          .select(['id', 'codigo'])
+          .where('empresa_id', '=', empresaId)
+          .where('id_bling', '=', produtoBlingId)
+          .executeTakeFirst();
+        if (!produto) continue;
 
-      await ctx.db
-        .insertInto('mlb_sku_map')
-        .values({
-          empresa_id: empresaId,
-          mlb_id: mlbId,
-          sku: produto.codigo,
-          produto_id: produto.id,
-          tipo_integracao: 'MercadoLivre',
-          atualizado_em: new Date(),
-        })
-        .onConflict((oc) =>
-          oc.columns(['mlb_id', 'sku']).doUpdateSet({ produto_id: produto.id, atualizado_em: new Date() }),
-        )
-        .execute();
+        await ctx.db
+          .insertInto('mlb_sku_map')
+          .values({
+            empresa_id: empresaId,
+            mlb_id: mlbId,
+            sku: produto.codigo,
+            produto_id: produto.id,
+            tipo_integracao: 'MercadoLivre',
+            atualizado_em: new Date(),
+          })
+          .onConflict((oc) =>
+            oc.columns(['mlb_id', 'sku']).doUpdateSet({
+              produto_id: produto.id,
+              atualizado_em: new Date(),
+            }),
+          )
+          .execute();
+        contadores.anuncios += 1;
+      } catch (error) {
+        registrarErro(
+          `vínculo MLB ${mlbId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
 
-    if (lote.length < PAGINA) break;
+    if (anuncios.length < PAGINA) break;
     pagina += 1;
     if (pagina > 100) break;
   }

@@ -11,7 +11,7 @@ export async function handleBaixaEstoque(ctx: WorkerContext, job: { data: JobDat
   const { remessaId, empresaId } = job.data;
   const auth = await readBlingAuth(ctx.db, empresaId, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
   if (!auth) throw new Error('Integração Bling não conectada.');
-  const bling = new BlingClient(ctx.db, auth, '', ctx.env.CREDENTIALS_ENCRYPTION_KEY);
+  const bling = new BlingClient(ctx.db, auth, auth.clientSecret, ctx.env.CREDENTIALS_ENCRYPTION_KEY);
 
   const remessa = await ctx.db
     .selectFrom('remessas_full')
@@ -59,4 +59,9 @@ export async function handleBaixaEstoque(ctx: WorkerContext, job: { data: JobDat
     .execute();
 
   ctx.log.info({ remessaId, empresaId, itens: itens?.length }, 'Baixa de estoque concluída no Bling');
+  ctx.io.to(`empresa:${empresaId}`).emit('remessa:atualizada', {
+    remessa_id: remessaId,
+    status_wms: 'concluido',
+  });
+  ctx.io.to(`empresa:${empresaId}`).emit('sync:bling', { estoque: 'baixado' });
 }

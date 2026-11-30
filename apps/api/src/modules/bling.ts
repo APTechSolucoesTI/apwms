@@ -14,10 +14,69 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const c = requireEmpresa(req.ctx);
     const row = await r.db
       .selectFrom('integracao_bling')
-      .select(['id', 'client_id', 'conectado_em', 'atualizado_em', 'escopos'])
+      .select([
+        'id',
+        'client_id',
+        'conectado_em',
+        'atualizado_em',
+        'escopos',
+        'empresa_bling_id',
+        'encrypted_access_token',
+      ])
       .where('empresa_id', '=', c.empresaId)
       .executeTakeFirst();
-    return { conectado: !!row, integracao: row };
+
+    // Status real: última sincronização e totais do catálogo.
+    const [ultimaSync, totalProdutos, totalKits, totalAnuncios] = await Promise.all([
+      r.db
+        .selectFrom('sincronizacao_log')
+        .selectAll()
+        .where('empresa_id', '=', c.empresaId)
+        .where('provedor', '=', 'bling')
+        .orderBy('iniciado_em', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+      r.db
+        .selectFrom('produtos')
+        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .where('empresa_id', '=', c.empresaId)
+        .executeTakeFirst(),
+      r.db
+        .selectFrom('produtos')
+        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .where('empresa_id', '=', c.empresaId)
+        .where('formato', '=', 'E')
+        .executeTakeFirst(),
+      r.db
+        .selectFrom('mlb_sku_map')
+        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .where('empresa_id', '=', c.empresaId)
+        .executeTakeFirst(),
+    ]);
+
+    return {
+      conectado: !!row?.encrypted_access_token,
+      integracao: row ? { ...row, encrypted_access_token: undefined } : null,
+      ultima_sincronizacao: ultimaSync ?? null,
+      catalogo: {
+        produtos: Number(totalProdutos?.total ?? 0),
+        kits: Number(totalKits?.total ?? 0),
+        anuncios_mlb: Number(totalAnuncios?.total ?? 0),
+      },
+    };
+  });
+
+  app.get('/api/integrations/bling/syncs', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const rows = await r.db
+      .selectFrom('sincronizacao_log')
+      .selectAll()
+      .where('empresa_id', '=', c.empresaId)
+      .where('provedor', '=', 'bling')
+      .orderBy('iniciado_em', 'desc')
+      .limit(20)
+      .execute();
+    return rows;
   });
 
   app.post('/api/integrations/bling/connect', async (req) => {
@@ -38,7 +97,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       await r.db
         .updateTable('integracao_bling')
         .set({
-          encrypted_refresh_token: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
           atualizado_em: agora,
         })
         .where('id', '=', existente.id)
@@ -49,8 +108,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         .values({
           empresa_id: c.empresaId,
           client_id: b.client_id,
-          encrypted_refresh_token: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
-          conectado_em: agora,
+          encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
           atualizado_em: agora,
         })
         .execute();
@@ -81,11 +139,11 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .where('empresa_id', '=', c.empresaId)
       .where('client_id', '=', clientId)
       .executeTakeFirst();
-    if (!existente || !existente.encrypted_refresh_token) {
+    if (!existente || !existente.encrypted_client_secret) {
       throw new ApiError(400, 'integracao_nao_encontrada', 'Integração Bling não encontrada. Conecte novamente.');
     }
 
-    const clientSecret = decryptSecret(existente.encrypted_refresh_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
+    const clientSecret = decryptSecret(existente.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
 
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
