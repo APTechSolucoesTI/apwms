@@ -51,7 +51,7 @@ export function WizardSeparacao({ remessaId }: { remessaId: string }) {
   const [indice, setIndice] = useState(0);
   const [metros, setMetros] = useState('');
   const [justificativa, setJustificativa] = useState('');
-  const [historico, setHistorico] = useState<{ itemId: string; qtdAnterior: number }[]>([]);
+  const [historico, setHistorico] = useState<{ itemId: string; qtdAnterior: number; indice: number }[]>([]);
 
   const conferir = useMutation({
     mutationFn: async (payload: { itemId: string; ok: boolean; qtdColetada?: number }) => {
@@ -102,7 +102,7 @@ export function WizardSeparacao({ remessaId }: { remessaId: string }) {
   }
 
   function registrarHistorico(qtdAnterior: number) {
-    setHistorico((h) => [...h, { itemId: item.id, qtdAnterior }]);
+    setHistorico((h) => [...h, { itemId: item.id, qtdAnterior, indice }]);
   }
 
   function desfazer() {
@@ -110,6 +110,9 @@ export function WizardSeparacao({ remessaId }: { remessaId: string }) {
     if (!ultimo) return;
     voltar.mutate({ itemId: ultimo.itemId, qtdColetada: ultimo.qtdAnterior });
     setHistorico((h) => h.slice(0, -1));
+    // Volta o operador para o item desfeito: sem isso ele continua no item
+    // seguinte e não vê que o anterior voltou a pendente.
+    if (ultimo.indice !== undefined) setIndice(ultimo.indice);
   }
 
   const kit = item.modo_separacao === 'kit' && item.componentes?.length;
