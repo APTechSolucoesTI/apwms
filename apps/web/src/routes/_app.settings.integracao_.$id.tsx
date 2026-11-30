@@ -10,6 +10,7 @@ import {
   Stethoscope,
   Pencil,
   Trash2,
+  Webhook,
   Package,
   Boxes,
   Link2,
@@ -66,6 +67,54 @@ function ConexaoDetalhePage() {
   const [diagnostico, setDiagnostico] = useState<Record<string, unknown> | null>(null);
   const [editando, setEditando] = useState(false);
   const [novoNome, setNovoNome] = useState('');
+  const [urlWebhook, setUrlWebhook] = useState('');
+
+  /** Webhook desta conexão (o segredo é o client secret da própria conexão). */
+  const { data: webhook } = useQuery({
+    queryKey: ['webhooks'],
+    queryFn: async () =>
+      api<
+        {
+          id: string;
+          url: string;
+          ativo: boolean;
+          integracao_id: string | null;
+          nome_conexao: string | null;
+        }[]
+      >('/api/webhooks'),
+    select: (lista) => lista.find((w) => w.integracao_id === id) ?? null,
+  });
+
+  const salvarWebhook = useMutation({
+    mutationFn: async () =>
+      api('/api/webhooks', {
+        method: 'POST',
+        body: {
+          provedor: 'bling',
+          url: urlWebhook.trim(),
+          integracaoId: id,
+          ativo: true,
+          eventos: [],
+        },
+      }),
+    onSuccess: () => {
+      setMensagem('Webhook salvo para esta conexão.');
+      queryClient.invalidateQueries({ queryKey: ['webhooks'] });
+    },
+    onError: (erro: any) => setMensagem(erro?.message ?? 'Erro ao salvar o webhook.'),
+  });
+
+  const removerWebhook = useMutation({
+    mutationFn: async () => {
+      if (!webhook) return;
+      await api(`/api/webhooks/${webhook.id}`, { method: 'DELETE' });
+    },
+    onSuccess: () => {
+      setMensagem('Webhook removido.');
+      queryClient.invalidateQueries({ queryKey: ['webhooks'] });
+    },
+    onError: (erro: any) => setMensagem(erro?.message ?? 'Erro ao remover o webhook.'),
+  });
 
   const { data: bling, isPending } = useQuery({
     queryKey: ['integracao-bling'],
@@ -289,6 +338,74 @@ function ConexaoDetalhePage() {
                   <div className="text-xl font-semibold">{conexao.catalogo.anuncios_mlb}</div>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+
+          {/* Webhook desta conexão: o segredo é o client_secret do aplicativo
+              desta unidade, então ele não é digitado — é o do app já conectado. */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Webhook className="size-5" aria-hidden="true" />
+                Webhook
+              </CardTitle>
+              <CardDescription>
+                Cadastre esta URL no painel do aplicativo Bling desta unidade, em
+                &quot;Webhooks&quot;. A assinatura é validada com o client secret do
+                aplicativo — não há o que digitar aqui.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="url-webhook-conexao">URL do webhook</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="url-webhook-conexao"
+                    value={urlWebhook}
+                    onChange={(e) => setUrlWebhook(e.target.value)}
+                    placeholder="https://apwms.aptechinfo.app.br/api/webhooks/bling"
+                  />
+                  <Button
+                    onClick={() => salvarWebhook.mutate()}
+                    disabled={!urlWebhook.trim() || salvarWebhook.isPending}
+                  >
+                    {salvarWebhook.isPending ? 'Salvando…' : 'Salvar'}
+                  </Button>
+                </div>
+              </div>
+
+              {webhook ? (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 p-3">
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-xs" title={webhook.url}>
+                      {webhook.url}
+                    </div>
+                    <div className="mt-0.5 text-xs text-muted-foreground">
+                      Segredo: client secret desta aplicação. Assinatura validada
+                      automaticamente.
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Badge variant={webhook.ativo ? 'success' : 'danger'}>
+                      {webhook.ativo ? 'Ativo' : 'Inativo'}
+                    </Badge>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Remover webhook"
+                      onClick={() => removerWebhook.mutate()}
+                      disabled={removerWebhook.isPending}
+                    >
+                      <Trash2 className="size-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <p className="rounded-md bg-warning-bg px-3 py-2 text-xs text-warning-fg">
+                  Nenhum webhook configurado para esta conexão. Sem ele, as mudanças feitas
+                  no Bling só chegam ao WMS na sincronização periódica.
+                </p>
+              )}
             </CardContent>
           </Card>
 

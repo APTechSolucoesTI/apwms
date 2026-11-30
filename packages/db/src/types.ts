@@ -186,6 +186,8 @@ export interface IntegracaoBling {
 export interface IntegracaoMl {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Nome da conta ML (ex.: "Mercado Livre Nadel"). */
+  nome: WithDefault<string>;
   client_id: Required<string>;
   user_id: Nullable<string>;
   encrypted_access_token: Nullable<string>;
@@ -199,6 +201,10 @@ export interface IntegracaoMl {
 export interface ConfigWebhook {
   id: Generated<string>;
   empresa_id: Required<string>;
+  /** Conexão Bling dona do webhook (o segredo é o client_secret dela). */
+  integracao_id: Nullable<string>;
+  /** Conta Mercado Livre dona do webhook. */
+  integracao_ml_id: Nullable<string>;
   provedor: Required<string>;
   url: Required<string>;
   segredo: Required<string>;

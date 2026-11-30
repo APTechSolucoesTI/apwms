@@ -59,9 +59,30 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
    - URL: `https://<seu-dominio>/api/webhooks/bling`
    - Recursos: `product`, `stock`, `virtual_stock`
    - Ações: created, updated, deleted
-5. Use o mesmo `client_secret` no campo **segredo** do webhook no WMS (tela Configurações → Integrações) — é ele que valida o HMAC.
+5. Use o mesmo `client_secret` no campo **segredo** do webhook no WMS — mas no WMS isso é automático:
+   o segredo do webhook de cada conexão é o `client_secret` do aplicativo daquela unidade. Não há o
+   que digitar na tela, só a URL.
 
 > O Bling não expõe rota REST para cadastrar webhook: o registro é feito no painel do aplicativo.
+> Cada unidade da Nadel tem seu próprio aplicativo (ou conta), então **cada uma precisa do seu
+> webhook cadastrado** no painel do Bling, apontando para a mesma URL do WMS.
+
+### 2.2.1 Webhook por conexão
+
+O webhook do Bling é **por conexão**, não geral:
+
+- o segredo do HMAC é o `client_secret` do **aplicativo** que originou o evento;
+- o WMS identifica a conexão pelo `companyId` do evento e valida a assinatura com o
+  `client_secret` daquela conexão;
+- por isso o segredo de "Nadel CNC" não valida um evento de "Nadel Pneumática" — e está certo:
+  são aplicativos (ou contas) diferentes.
+
+Na tela **Configurações → Integrações → Bling**, o webhook é configurado dentro do detalhe de
+cada conexão. Sem ele configurado, as mudanças feitas no Bling só chegam ao WMS na
+sincronização periódica (por hora, por padrão).
+
+O Mercado Livre segue a mesma lógica: cada conta ML conectada tem a sua configuração de webhook,
+na aba **Mercado Livre**.
 
 ### 2.3 Conectando a conta (dentro do WMS)
 
