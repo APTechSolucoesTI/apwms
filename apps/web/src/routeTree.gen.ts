@@ -19,6 +19,7 @@ import { Route as AppFullImportarRouteImport } from './routes/_app.full/importar
 import { Route as AppFullIdRouteImport } from './routes/_app.full_.$id'
 import { Route as AppProdutosIdRouteImport } from './routes/_app.produtos_.$id'
 import { Route as AppSettingsIntegracaoRouteImport } from './routes/_app.settings.integracao'
+import { Route as AppSettingsIntegracaoIdRouteImport } from './routes/_app.settings.integracao_.$id'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -69,6 +70,11 @@ const AppSettingsIntegracaoRoute = AppSettingsIntegracaoRouteImport.update({
   path: '/settings/integracao',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsIntegracaoIdRoute = AppSettingsIntegracaoIdRouteImport.update({
+  id: '/settings/integracao_/$id',
+  path: '/settings/integracao/$id',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppRouteWithChildren
@@ -81,6 +87,7 @@ export interface FileRoutesByFullPath {
   '/full/$id': typeof AppFullIdRoute
   '/produtos/$id': typeof AppProdutosIdRoute
   '/settings/integracao': typeof AppSettingsIntegracaoRoute
+  '/settings/integracao/$id': typeof AppSettingsIntegracaoIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof AppRouteWithChildren
@@ -93,6 +100,7 @@ export interface FileRoutesByTo {
   '/full/$id': typeof AppFullIdRoute
   '/produtos/$id': typeof AppProdutosIdRoute
   '/settings/integracao': typeof AppSettingsIntegracaoRoute
+  '/settings/integracao/$id': typeof AppSettingsIntegracaoIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -106,6 +114,7 @@ export interface FileRoutesById {
   '/_app/full_/$id': typeof AppFullIdRoute
   '/_app/produtos_/$id': typeof AppProdutosIdRoute
   '/_app/settings/integracao': typeof AppSettingsIntegracaoRoute
+  '/_app/settings/integracao_/$id': typeof AppSettingsIntegracaoIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -120,6 +129,7 @@ export interface FileRouteTypes {
     | '/full/$id'
     | '/produtos/$id'
     | '/settings/integracao'
+    | '/settings/integracao/$id'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -132,6 +142,7 @@ export interface FileRouteTypes {
     | '/full/$id'
     | '/produtos/$id'
     | '/settings/integracao'
+    | '/settings/integracao/$id'
   id:
     | '__root__'
     | '/_app'
@@ -144,6 +155,7 @@ export interface FileRouteTypes {
     | '/_app/full_/$id'
     | '/_app/produtos_/$id'
     | '/_app/settings/integracao'
+    | '/_app/settings/integracao_/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -223,6 +235,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSettingsIntegracaoRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/integracao_/$id': {
+      id: '/_app/settings/integracao_/$id'
+      path: '/settings/integracao/$id'
+      fullPath: '/settings/integracao/$id'
+      preLoaderRoute: typeof AppSettingsIntegracaoIdRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -245,6 +264,7 @@ interface AppRouteChildren {
   AppFullIdRoute: typeof AppFullIdRoute
   AppProdutosIdRoute: typeof AppProdutosIdRoute
   AppSettingsIntegracaoRoute: typeof AppSettingsIntegracaoRoute
+  AppSettingsIntegracaoIdRoute: typeof AppSettingsIntegracaoIdRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
@@ -255,6 +275,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppFullIdRoute: AppFullIdRoute,
   AppProdutosIdRoute: AppProdutosIdRoute,
   AppSettingsIntegracaoRoute: AppSettingsIntegracaoRoute,
+  AppSettingsIntegracaoIdRoute: AppSettingsIntegracaoIdRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

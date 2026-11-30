@@ -162,6 +162,35 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     return { ok: true };
   });
 
+  /**
+   * Renomeia uma conexão Bling. O nome identifica a unidade (Nadel CNC,
+   * Nadel Pneumática, Nadel Ferramentas) e é a chave usada na tela.
+   */
+  app.patch('/api/integrations/bling/:id', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const b = z.object({ nome: z.string().trim().min(1, 'Informe o nome da conexão').max(80) }).parse(req.body);
+
+    const atualizada = await r.db
+      .updateTable('integracao_bling')
+      .set({ nome: b.nome, atualizado_em: new Date() })
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .returning(['id', 'nome'])
+      .executeTakeFirst();
+    if (!atualizada) throw new ApiError(404, 'not_found', 'Conexão Bling não encontrada.');
+
+    await r.db.insertInto('auditoria').values({
+      empresa_id: c.empresaId,
+      usuario_id: c.userId,
+      acao: 'bling.integracao.renomeada',
+      entidade_tipo: 'integracao',
+      entidade_id: id,
+      metadados: { nome: b.nome },
+    }).execute();
+    return atualizada;
+  });
+
   app.post('/api/integrations/bling/connect', async (req) => {
     const c = requireAdmin(req.ctx);
     const b = connectSchema.parse(req.body);
