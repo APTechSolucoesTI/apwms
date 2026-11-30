@@ -6,26 +6,35 @@
 -- O vínculo correto é a conexão que tem access_token: é a única que de fato
 -- sincronizou o catálogo.
 --
--- Esta migration é idempotente: pode ser executada mais de uma vez sem
--- falhar. Produtos que já tenham integracao_id são deixados em branco. Quando
--- há produtos com o mesmo id_bling na mesma empresa (mesmo SKU em unidades
--- diferentes), apenas um é vinculado para não violar o índice único
--- (empresa_id, integracao_id, id_bling).
-
--- Produtos: vincula os sem integracao_id à conexão autorizada.
+-- Produtos: só atribui uma origem quando há uma única conexão autorizada.
+-- Um registro sem vínculo só entra no catálogo se sua chave ainda estiver livre
+-- na conexão de destino. Os registros em conflito ficam disponíveis para revisão.
+WITH conexoes_autorizadas AS (
+  SELECT id, empresa_id, count(*) OVER (PARTITION BY empresa_id) AS total
+  FROM integracao_bling
+  WHERE encrypted_access_token IS NOT NULL
+),
+candidatos AS (
+  SELECT DISTINCT ON (p.empresa_id, p.id_bling)
+    p.id,
+    i.id AS integracao_id
+  FROM produtos p
+  JOIN conexoes_autorizadas i ON i.empresa_id = p.empresa_id AND i.total = 1
+  WHERE p.integracao_id IS NULL
+    AND p.id_bling IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1
+      FROM produtos existente
+      WHERE existente.empresa_id = p.empresa_id
+        AND existente.integracao_id = i.id
+        AND existente.id_bling = p.id_bling
+    )
+  ORDER BY p.empresa_id, p.id_bling, p.id
+)
 UPDATE produtos p
-SET integracao_id = i.id, atualizado_em = now()
-FROM (
-  SELECT DISTINCT ON (p2.id_bling) p2.id, p2.empresa_id, p2.id_bling
-  FROM produtos p2
-  WHERE p2.integracao_id IS NULL
-    AND p2.id_bling IS NOT NULL
-  ORDER BY p2.id_bling, p2.id
-) candidato
-JOIN integracao_bling i
-  ON i.empresa_id = candidato.empresa_id
- AND i.encrypted_access_token IS NOT NULL
-WHERE p.id = candidato.id;
+SET integracao_id = candidatos.integracao_id, atualizado_em = now()
+FROM candidatos
+WHERE p.id = candidatos.id;
 
 -- Mesmo raciocínio para o mapeamento MLB: um mesmo MLB não pode apontar para
 -- dois produtos de unidades diferentes.
