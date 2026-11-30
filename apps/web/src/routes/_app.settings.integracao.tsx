@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Plug, CheckCircle2, CircleAlert, Loader2, Link2 } from 'lucide-react';
+import { RefreshCw, Plug, CheckCircle2, CircleAlert, Loader2, Link2, Stethoscope } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -15,7 +15,15 @@ export const Route = createFileRoute('/_app/settings/integracao')({
 
 type BlingStatus = {
   conectado: boolean;
-  integracao: { client_id: string; conectado_em: string | null; atualizado_em: string } | null;
+  tem_credenciais: boolean;
+  autorizacao_pendente: boolean;
+  integracao: {
+    client_id: string;
+    conectado_em: string | null;
+    atualizado_em: string;
+    empresa_bling_id: string | null;
+    escopos: string[] | null;
+  } | null;
   ultima_sincronizacao: {
     id: string;
     status: string;
@@ -97,6 +105,14 @@ function IntegracaoPage() {
     },
     onError: (erro: any) => setMensagem(erro?.message ?? 'Erro ao solicitar sincronização.'),
   });
+
+  const diagnosticar = useMutation({
+    mutationFn: async () => api<Record<string, unknown>>('/api/integrations/bling/diagnostico', { method: 'POST' }),
+    onSuccess: (dados) => setDiagnostico(dados),
+    onError: (erro: any) => setDiagnostico({ erro: erro?.message ?? 'Falha no diagnóstico.' }),
+  });
+
+  const [diagnostico, setDiagnostico] = useState<Record<string, unknown> | null>(null);
 
   const carregarWebhooks = useCallback(async () => {
     try {
@@ -188,7 +204,12 @@ function IntegracaoPage() {
               ) : status?.conectado ? (
                 <Badge variant="success">
                   <CheckCircle2 className="mr-1 size-3.5" aria-hidden="true" />
-                  Conectado
+                  Autorizado
+                </Badge>
+              ) : status?.autorizacao_pendente ? (
+                <Badge variant="warning">
+                  <CircleAlert className="mr-1 size-3.5" aria-hidden="true" />
+                  Autorização pendente
                 </Badge>
               ) : (
                 <Badge variant="danger">
@@ -197,26 +218,58 @@ function IntegracaoPage() {
                 </Badge>
               )}
               <div className="text-xs text-muted-foreground">
-                {status?.integracao?.conectado_em
+                {status?.conectado && status.integracao?.conectado_em
                   ? `Autorizado em ${dataHora(status.integracao.conectado_em)}`
-                  : 'Nenhuma conta Bling autorizada.'}
+                  : status?.autorizacao_pendente
+                    ? 'As credenciais foram salvas, mas a conta ainda não foi autorizada no Bling.'
+                    : 'Nenhuma conta Bling autorizada.'}
               </div>
-              {status?.conectado && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="ml-auto"
-                  onClick={() => sincronizar.mutate()}
-                  disabled={sincronizar.isPending}
-                >
-                  <RefreshCw
-                    className={`mr-1.5 size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  Sincronizar agora
-                </Button>
-              )}
+              <div className="ml-auto flex gap-2">
+                {status?.conectado && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => sincronizar.mutate()}
+                    disabled={sincronizar.isPending}
+                  >
+                    <RefreshCw
+                      className={`mr-1.5 size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    Sincronizar agora
+                  </Button>
+                )}
+                {status?.tem_credenciais && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => diagnosticar.mutate()}
+                    disabled={diagnosticar.isPending}
+                  >
+                    {diagnosticar.isPending ? (
+                      <Loader2 className="mr-1.5 size-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Stethoscope className="mr-1.5 size-4" aria-hidden="true" />
+                    )}
+                    Diagnosticar
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {diagnostico && (
+              <div className="rounded-lg border border-border p-4">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-sm font-medium">Diagnóstico da conexão</span>
+                  <Button variant="ghost" size="sm" onClick={() => setDiagnostico(null)}>
+                    Fechar
+                  </Button>
+                </div>
+                <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 text-[11px] leading-relaxed">
+                  {JSON.stringify(diagnostico, null, 2)}
+                </pre>
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-3 text-center">
               <div className="rounded-lg border border-border p-3">
@@ -291,37 +344,51 @@ function IntegracaoPage() {
               </div>
             )}
 
-            {!status?.conectado && (
-              <form onSubmit={conectarBling} className="space-y-3 rounded-lg border border-border p-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="bling-client-id">Client ID do aplicativo Bling</Label>
-                  <Input
-                    id="bling-client-id"
-                    value={blingClientId}
-                    onChange={(e) => setBlingClientId(e.target.value)}
-                    placeholder="Encontrado em developer.bling.com.br → Publicando um aplicativo"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="bling-client-secret">Client Secret do aplicativo Bling</Label>
-                  <Input
-                    id="bling-client-secret"
-                    type="password"
-                    value={blingClientSecret}
-                    onChange={(e) => setBlingClientSecret(e.target.value)}
-                    placeholder="Usado também como segredo do webhook HMAC"
-                  />
-                </div>
-                <Button
-                  type="submit"
-                  disabled={!blingClientId || !blingClientSecret}
-                  className="w-full sm:w-auto"
-                >
-                  <Plug className="mr-1.5 size-4" aria-hidden="true" />
-                  Conectar Bling
-                </Button>
-              </form>
-            )}
+            <form onSubmit={conectarBling} className="space-y-3 rounded-lg border border-border p-4">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-medium">
+                  {status?.conectado ? 'Reconectar ou trocar de aplicativo' : 'Conectar conta Bling'}
+                </p>
+                {status?.conectado && (
+                  <Badge variant="success">
+                    <CheckCircle2 className="mr-1 size-3.5" aria-hidden="true" />
+                    Autorizado
+                  </Badge>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bling-client-id">Client ID do aplicativo Bling</Label>
+                <Input
+                  id="bling-client-id"
+                  value={blingClientId}
+                  onChange={(e) => setBlingClientId(e.target.value)}
+                  placeholder="Aba Informações do app → Client Id"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="bling-client-secret">Client Secret do aplicativo Bling</Label>
+                <Input
+                  id="bling-client-secret"
+                  type="password"
+                  value={blingClientSecret}
+                  onChange={(e) => setBlingClientSecret(e.target.value)}
+                  placeholder="Mesma credencial usada como segredo do webhook HMAC"
+                />
+              </div>
+              <Button
+                type="submit"
+                disabled={!blingClientId || !blingClientSecret}
+                className="w-full sm:w-auto"
+              >
+                <Plug className="mr-1.5 size-4" aria-hidden="true" />
+                {status?.conectado ? 'Reconectar' : 'Conectar Bling'}
+              </Button>
+              {status?.integracao?.client_id && (
+                <p className="text-xs text-muted-foreground">
+                  Client ID atual: <span className="font-mono">{status.integracao.client_id}</span>
+                </p>
+              )}
+            </form>
           </CardContent>
         </Card>
 

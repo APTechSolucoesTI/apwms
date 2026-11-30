@@ -2,7 +2,9 @@ import { decryptSecret, encryptSecret, type DB } from '@wms/db';
 import type { Kysely } from 'kysely';
 
 export const BLING_API_BASE = 'https://api.bling.com.br/Api/v3';
-export const BLING_TOKEN_URL = 'https://www.bling.com.br/Api/v3/oauth/token';
+// Atenção: o host do token é api.bling.com.br (o authorize é www.bling.com.br).
+export const BLING_TOKEN_URL = 'https://api.bling.com.br/Api/v3/oauth/token';
+export const BLING_AUTHORIZE_URL = 'https://www.bling.com.br/Api/v3/oauth/authorize';
 
 export class BlingApiError extends Error {
   constructor(
@@ -101,6 +103,7 @@ async function refreshAccessToken(
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: '1.0',
       Authorization: `Basic ${basicAuth}`,
     },
     body: params,

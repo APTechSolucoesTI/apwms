@@ -66,14 +66,27 @@ Na tela **Configurações → Integrações**, preencha o Client ID e o Client S
 aplicativo Bling e clique em **Conectar Bling**. Você é redirecionado ao Bling, autoriza e
 volta ao WMS. O callback:
 
-1. troca o código por tokens (Basic Auth `client_id:client_secret`);
+1. troca o código por tokens em `https://api.bling.com.br/Api/v3/oauth/token`
+   (Basic Auth `client_id:client_secret` no cabeçalho `Authorization`);
 2. guarda os tokens criptografados no banco;
 3. dispara a sincronização de produtos, kits, estoque e anúncios MLB automaticamente.
 
-A mesma tela mostra, em tempo real, se o Bling está conectado, quando foi a última
-sincronização, quantos produtos entraram e o erro de cada execução (com o detalhe em JSON).
+> **Atenção às URLs do Bling:** a autorização é em `www.bling.com.br/Api/v3/oauth/authorize`
+> mas a troca do token é em `api.bling.com.br/Api/v3/oauth/token`. São hosts diferentes.
 
-O botão **Sincronizar Bling** na tela de Produtos repete o processo a qualquer momento.
+A mesma tela mostra, em tempo real:
+
+- **Autorizado** (verde) — existe access_token válido;
+- **Autorização pendente** (amarelo) — as credenciais foram salvas, mas a conta ainda não
+  foi autorizada no Bling; clique em **Reconectar**;
+- **Não conectado** (vermelho) — nenhuma credencial salva.
+
+O botão **Diagnosticar** chama a API do Bling com o token atual e mostra o status HTTP e a
+resposta de cada chamada (dados da empresa e listagem de produtos), incluindo a tentativa de
+renovação do token quando ele expirou. É o caminho para descobrir por que a sincronização
+não traz produtos.
+
+O botão **Sincronizar Bling** repete a importação a qualquer momento.
 
 ### 2.4 Aplicativo Mercado Livre
 

@@ -22,6 +22,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         'escopos',
         'empresa_bling_id',
         'encrypted_access_token',
+        'encrypted_client_secret',
       ])
       .where('empresa_id', '=', c.empresaId)
       .executeTakeFirst();
@@ -55,8 +56,19 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     ]);
 
     return {
+      // Só é "conectado" com access_token válido; um registro sem token não conta.
       conectado: !!row?.encrypted_access_token,
-      integracao: row ? { ...row, encrypted_access_token: undefined } : null,
+      tem_credenciais: !!row?.encrypted_client_secret,
+      autorizacao_pendente: !!row && !row.encrypted_access_token,
+      integracao: row
+        ? {
+            client_id: row.client_id,
+            conectado_em: row.conectado_em,
+            atualizado_em: row.atualizado_em,
+            empresa_bling_id: row.empresa_bling_id,
+            escopos: row.escopos,
+          }
+        : null,
       ultima_sincronizacao: ultimaSync ?? null,
       catalogo: {
         produtos: Number(totalProdutos?.total ?? 0),
@@ -147,8 +159,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
-    // Troca o código por access_token usando Basic Auth (client_id:client_secret no cabeçalho)
-    const tokenUrl = new URL('https://www.bling.com.br/Api/v3/oauth/token');
+    // Troca o código por access_token usando Basic Auth (client_id:client_secret no cabeçalho).
+    // Atenção: o host do token é api.bling.com.br (o authorize é www.bling.com.br).
+    const tokenUrl = new URL('https://api.bling.com.br/Api/v3/oauth/token');
     const params = new URLSearchParams();
     params.set('grant_type', 'authorization_code');
     params.set('code', query.code);
@@ -160,6 +173,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: '1.0',
         Authorization: `Basic ${basicAuth}`,
       },
       body: params,
@@ -167,7 +181,23 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     if (!tokenResponse.ok) {
       const errorText = await tokenResponse.text();
-      throw new ApiError(400, 'oauth_error', `Erro ao trocar código por token: ${errorText}`);
+      // Registra a falha para aparecer na tela de integrações.
+      await r.db
+        .insertInto('sincronizacao_log')
+        .values({
+          empresa_id: c.empresaId,
+          provedor: 'bling',
+          tipo: 'oauth',
+          status: 'erro',
+          erro: `Troca de código por token falhou (HTTP ${tokenResponse.status}): ${errorText.slice(0, 500)}`,
+        })
+        .execute()
+        .catch(() => undefined);
+      throw new ApiError(
+        400,
+        'oauth_error',
+        `O Bling recusou a troca do código (HTTP ${tokenResponse.status}). ${errorText.slice(0, 300)}`,
+      );
     }
 
     const tokenData = (await tokenResponse.json()) as {
@@ -258,6 +288,76 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         headers: { 'content-type': 'text/html; charset=utf-8' },
       },
     );
+  });
+
+  /**
+   * Diagnóstico: testa a credencial chamando a API do Bling e devolve o motivo
+   * exato de qualquer falha. É o que o operador usa para descobrir por que
+   * a sincronização não traz produtos.
+   */
+  app.post('/api/integrations/bling/diagnostico', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const row = await r.db
+      .selectFrom('integracao_bling')
+      .selectAll()
+      .where('empresa_id', '=', c.empresaId)
+      .executeTakeFirst();
+
+    if (!row) throw new ApiError(404, 'nao_integrado', 'Nenhuma integração Bling cadastrada.');
+    if (!row.encrypted_client_secret)
+      throw new ApiError(409, 'sem_client_secret', 'Client Secret não informado. Preencha e conecte novamente.');
+    if (!row.encrypted_access_token)
+      throw new ApiError(
+        409,
+        'autorizacao_pendente',
+        'A conta ainda não foi autorizada no Bling. Clique em "Conectar Bling" e autorize.',
+      );
+
+    const clientSecret = decryptSecret(row.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
+    const accessToken = decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
+    const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
+
+    // 1) Testa o access_token atual
+    const empresaResponse = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    });
+
+    // 2) Testa a listagem de produtos (o que a sincronização usa)
+    const produtosResponse = await fetch(
+      'https://api.bling.com.br/Api/v3/produtos?pagina=1&limite=1&criterio=5',
+      { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' } },
+    );
+
+    const diagnostico: Record<string, unknown> = {
+      access_token_valido: empresaResponse.ok,
+      empresa_status: empresaResponse.status,
+      produtos_status: produtosResponse.status,
+      produtos_retorno: await produtosResponse.text().then((t) => t.slice(0, 300)),
+      empresa_retorno: await empresaResponse.text().then((t) => t.slice(0, 300)),
+    };
+
+    // 3) Se o token expirou, tenta renovar
+    if (!empresaResponse.ok && empresaResponse.status === 401) {
+      const refreshResponse = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: '1.0',
+          Authorization: `Basic ${basicAuth}`,
+        },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: decryptSecret(
+            row.encrypted_refresh_token ?? '',
+            r.env.CREDENTIALS_ENCRYPTION_KEY,
+          ),
+        }),
+      });
+      diagnostico['renovacao_status'] = refreshResponse.status;
+      diagnostico['renovacao_retorno'] = await refreshResponse.text().then((t) => t.slice(0, 300));
+    }
+
+    return diagnostico;
   });
 
   app.post('/api/integrations/bling/sync', async (req) => {
