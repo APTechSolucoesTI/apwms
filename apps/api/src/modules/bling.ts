@@ -253,7 +253,6 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     };
     const accessToken: string = tokenData.access_token ?? '';
     const refreshToken: string | null = tokenData.refresh_token ?? null;
-    const expiresIn: number | null = tokenData.expires_in ?? null;
 
     if (!accessToken) throw new ApiError(400, 'oauth_error', 'Access token não retornado pelo Bling.');
 
@@ -272,7 +271,6 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     }
 
     const agora = new Date();
-    const conectadoEm = expiresIn ? new Date(Date.now() + expiresIn * 1000) : agora;
 
     await r.db
       .updateTable('integracao_bling')
@@ -282,7 +280,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY)
           : existente.encrypted_refresh_token,
         empresa_bling_id: empresaBlingId ?? null,
-        conectado_em: conectadoEm,
+        // conectado_em é o momento da autorização (a tela mostra "Autorizado em ...").
+        // A expiração do token é outra informação e fica em atualizado_em.
+        conectado_em: agora,
         atualizado_em: agora,
       })
       .where('id', '=', state.integracaoId)

@@ -114,7 +114,6 @@ export function registerMl(app: FastifyInstance, r: Resources) {
     if (!token.access_token) throw new ApiError(400, 'oauth_error', 'Access token não retornado pelo Mercado Livre.');
 
     const agora = new Date();
-    const conectadoEm = token.expires_in ? new Date(Date.now() + token.expires_in * 1000) : agora;
 
     await r.db
       .updateTable('integracao_ml')
@@ -126,7 +125,8 @@ export function registerMl(app: FastifyInstance, r: Resources) {
         encrypted_client_secret: existente.encrypted_client_secret,
         user_id: token.user_id != null ? String(token.user_id) : existente.user_id,
         escopos: token.scope ? token.scope.split(' ') : existente.escopos,
-        conectado_em: conectadoEm,
+        // conectado_em é o momento da autorização (a tela mostra "Autorizado em ...").
+        conectado_em: agora,
         atualizado_em: agora,
       })
       .where('id', '=', existente.id)
