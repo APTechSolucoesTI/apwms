@@ -61,15 +61,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_integracao_bling_empresa_nome
   ON integracao_bling(empresa_id, nome);
 
 -- Os produtos já sincronizados pertencem à integração existente da empresa.
--- A conexão de origem é a que tem access_token (a única que de fato
--- sincronizou): as outras são rascunhos sem token e ficariam com o catálogo
--- órfão, o que quebraria o UPDATE do webhook.
 UPDATE produtos p
 SET integracao_id = i.id
 FROM integracao_bling i
 WHERE i.empresa_id = p.empresa_id
   AND p.integracao_id IS NULL
-  AND i.encrypted_access_token IS NOT NULL;
+  AND NOT EXISTS (
+    SELECT 1 FROM integracao_bling j
+    WHERE j.empresa_id = p.empresa_id AND j.id <> i.id
+  );
 
 -- Índice único do catálogo por conexão: o mesmo id de produto pode existir em
 -- duas unidades (Bling dá ids globais, mas o WMS isola por conexão). É o que

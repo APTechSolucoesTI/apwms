@@ -71,6 +71,8 @@ export interface Produtos {
   empresa_id: Required<string>;
   /** Conexão Bling de origem: isola o catálogo de cada unidade da Nadel. */
   integracao_id: Nullable<string>;
+  /** MLBs vinculados ao produto — busca e listagem. */
+  mlb_ids: WithDefault<string[]>;
   id_bling: Nullable<number>;
   codigo: Required<string>;
   nome: Required<string>;
@@ -198,6 +200,67 @@ export interface IntegracaoMl {
   atualizado_em: Generated<Date>;
 }
 
+export interface ProdutoLocalizacoes {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  produto_id: Required<string>;
+  integracao_id: Nullable<string>;
+  deposito_id: Nullable<string>;
+  localizacao: Required<string>;
+  quantidade: WithDefault<number>;
+  quantidade_reservada: WithDefault<number>;
+  principal: WithDefault<boolean>;
+  origem: WithDefault<string>;
+  observacao: Nullable<string>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface EstoqueMovimentos {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  integracao_id: Nullable<string>;
+  produto_id: Required<string>;
+  localizacao_id: Nullable<string>;
+  deposito_id: Nullable<string>;
+  tipo: Required<string>;
+  localizacao_origem: Nullable<string>;
+  localizacao_destino: Nullable<string>;
+  quantidade: WithDefault<number>;
+  saldo_resultante: Nullable<number>;
+  documento: Nullable<string>;
+  observacao: Nullable<string>;
+  origem: WithDefault<string>;
+  origem_id: Nullable<string>;
+  usuario_id: Nullable<string>;
+  criado_em: Generated<Date>;
+}
+
+export interface ProdutoSaldos {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  integracao_id: Nullable<string>;
+  produto_id: Required<string>;
+  deposito_id: Nullable<string>;
+  deposito_bling_id: Nullable<number>;
+  saldo_fisico: WithDefault<number>;
+  saldo_virtual: WithDefault<number>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface ProdutoImagens {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  produto_id: Required<string>;
+  integracao_id: Nullable<string>;
+  url: Required<string>;
+  url_miniatura: Nullable<string>;
+  ordem: WithDefault<number>;
+  tipo: WithDefault<string>;
+  principal: WithDefault<boolean>;
+  criado_em: Generated<Date>;
+}
+
 export interface ConfigWebhook {
   id: Generated<string>;
   empresa_id: Required<string>;
@@ -272,6 +335,10 @@ export interface DB {
   depositos: Depositos;
   produtos: Produtos;
   produto_composicoes: ProdutoComposicoes;
+  produto_localizacoes: ProdutoLocalizacoes;
+  produto_saldos: ProdutoSaldos;
+  produto_imagens: ProdutoImagens;
+  estoque_movimentos: EstoqueMovimentos;
   mlb_sku_map: MlbSkuMap;
   remessas_full: RemessasFull;
   remessa_itens: RemessaItens;

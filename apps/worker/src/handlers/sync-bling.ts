@@ -278,23 +278,180 @@ async function syncDepositos(
 }
 
 /**
- * Descobre a primeira foto do produto.
+ * Imagens do produto, na ordem do Bling.
  *
- * A listagem do Bling já traz `imagemURL` (link da primeira imagem). Quando
- * falta, buscamos o detalhe do produto, que traz `midia.imagens` com as
- * imagens externas e internas. A primeira por `ordem` é a principal.
+ * A LISTAGEM traz `imagemURL` (a primeira foto). O DETALHE traz `midia.imagens`
+ * com todas as fotos — internas (hospedadas no Bling, com miniatura) e externas
+ * (link do vendedor). As duas fontes são combinadas aqui.
  */
-function primeiraFoto(produto: BlingProduto): string | null {
-  if (produto.imagemURL?.trim()) return produto.imagemURL.trim();
+function imagensDoProduto(produto: BlingProduto): { url: string; miniatura: string | null; ordem: number; tipo: string; principal: boolean }[] {
+  const resultado: { url: string; miniatura: string | null; ordem: number; tipo: string; principal: boolean }[] = [];
+  const vistas = new Set<string>();
+
+  // Fotos do detalhe (completas).
   const imagens = produto.midia?.imagens;
-  if (!imagens) return null;
-  const internas = (imagens.internas ?? [])
-    .slice()
-    .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
-  const primeiraInterna = internas[0]?.link ?? internas[0]?.linkMiniatura;
-  if (primeiraInterna?.trim()) return primeiraInterna.trim();
-  const externa = imagens.externas?.[0]?.link;
-  return externa?.trim() || null;
+  if (imagens) {
+    const internas = (imagens.internas ?? [])
+      .slice()
+      .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+    internas.forEach((img, indice) => {
+      const url = img.link?.trim();
+      if (!url || vistas.has(url)) return;
+      vistas.add(url);
+      resultado.push({
+        url,
+        miniatura: img.linkMiniatura?.trim() ?? null,
+        ordem: img.ordem ?? indice,
+        tipo: 'interna',
+        principal: indice === 0,
+      });
+    });
+    (imagens.externas ?? []).forEach((img, indice) => {
+      const url = img.link?.trim();
+      if (!url || vistas.has(url)) return;
+      vistas.add(url);
+      resultado.push({ url, miniatura: null, ordem: 1000 + indice, tipo: 'externa', principal: false });
+    });
+  }
+
+  // Foto da listagem (só ela). Entra como principal se não houver nenhuma.
+  const daListagem = produto.imagemURL?.trim();
+  if (daListagem && !vistas.has(daListagem)) {
+    resultado.unshift({
+      url: daListagem,
+      miniatura: null,
+      ordem: -1,
+      tipo: 'interna',
+      principal: resultado.length === 0,
+    });
+  }
+
+  return resultado;
+}
+
+/**
+ * Localização do produto no Bling.
+ *
+ * A API traz em `estoque.localizacao` (ex.: "14A"). Vem no formato do Bling,
+ * que é uma referência de posição — o WMS guarda como está e deixa a
+ * organização do deposito para o operador.
+ */
+function localizacaoDoProduto(produto: BlingProduto): string | null {
+  const loc = produto.estoque?.localizacao?.trim();
+  return loc ? loc : null;
+}
+
+/**
+ * Grava as imagens (todas, não só a principal) e a localização do Bling nas
+ * tabelas próprias.
+ *
+ * As imagens vêm de produto_imagens (o Bling tem várias por produto). A
+ * localização do Bling entra em produto_localizacoes como posição importada,
+ * mas SÓ se o produto ainda não tiver uma posição cadastrada no WMS — quem
+ * cadastrou a mão manda no estoque.
+ */
+async function gravarImagensELocalizacoes(
+  ctx: WorkerContext,
+  empresaId: string,
+  integracaoId: string | undefined,
+  lote: BlingProduto[],
+  valores: { _imagens: ReturnType<typeof imagensDoProduto>; _localizacao: string | null }[],
+): Promise<void> {
+  // Produtos do lote, para descobrir o id interno (o insert pode ter criado).
+  const ids = await ctx.db
+    .selectFrom('produtos')
+    .select(['id', 'id_bling'])
+    .where('empresa_id', '=', empresaId)
+    .where('integracao_id', '=', integracaoId ?? null)
+    .where(
+      'id_bling',
+      'in',
+      lote.map((p) => p.id),
+    )
+    .execute();
+  const idPorBling = new Map(ids.map((p) => [p.id_bling, p.id]));
+
+  for (let i = 0; i < lote.length; i++) {
+    const produto = lote[i]!;
+    const produtoId = idPorBling.get(produto.id);
+    if (!produtoId) continue;
+
+    // --- Imagens ---
+    const imagens = valores[i]!._imagens;
+    if (imagens.length) {
+      await ctx.db
+        .insertInto('produto_imagens')
+        .values(
+          imagens.map((img) => ({
+            empresa_id: empresaId,
+            produto_id: produtoId,
+            integracao_id: integracaoId ?? null,
+            url: img.url,
+            url_miniatura: img.miniatura,
+            ordem: img.ordem,
+            tipo: img.tipo,
+            principal: img.principal,
+          })),
+        )
+        .onConflict((oc) =>
+          oc.columns(['produto_id', 'url']).doUpdateSet((eb) => ({
+            url_miniatura: eb.ref('excluded.url_miniatura'),
+            ordem: eb.ref('excluded.ordem'),
+            tipo: eb.ref('excluded.tipo'),
+            principal: eb.ref('excluded.principal'),
+          })),
+        )
+        .execute()
+        .catch(() => undefined);
+    }
+
+    // --- Localização ---
+    const localizacao = valores[i]!._localizacao;
+    if (!localizacao) continue;
+
+    // Se o WMS já tem alguma posição cadastrada para este produto, o Bling
+    // não manda: quem cadastrou a mão manda no estoque.
+    const existentes = await ctx.db
+      .selectFrom('produto_localizacoes')
+      .select(['id', 'origem', 'localizacao'])
+      .where('produto_id', '=', produtoId)
+      .execute();
+    const jaTemDoWms = existentes.some((l) => l.origem === 'wms');
+    if (jaTemDoWms) continue;
+
+    const jaTemMesma = existentes.some((l) => l.localizacao === localizacao);
+    if (jaTemMesma) {
+      // Atualiza a quantidade da posição importada.
+      await ctx.db
+        .updateTable('produto_localizacoes')
+        .set({ atualizado_em: new Date() })
+        .where('produto_id', '=', produtoId)
+        .where('localizacao', '=', localizacao)
+        .execute()
+        .catch(() => undefined);
+      continue;
+    }
+
+    await ctx.db
+      .insertInto('produto_localizacoes')
+      .values({
+        empresa_id: empresaId,
+        produto_id: produtoId,
+        integracao_id: integracaoId ?? null,
+        localizacao,
+        quantidade: 0,
+        quantidade_reservada: 0,
+        principal: true,
+        origem: 'bling',
+      })
+      .onConflict((oc) =>
+        oc.columns(['produto_id', 'deposito_id', 'localizacao']).doUpdateSet({
+          atualizado_em: new Date(),
+        }),
+      )
+      .execute()
+      .catch(() => undefined);
+  }
 }
 
 async function syncProdutos(
@@ -331,6 +488,7 @@ async function syncProdutos(
     const lote = produtos.slice(inicio, inicio + LOTE_GRAVACAO);
     const valores = lote.map((produto) => {
       const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
+      const imagens = imagensDoProduto(produto);
       return {
         empresa_id: empresaId,
         integracao_id: integracaoId ?? null,
@@ -346,21 +504,25 @@ async function syncProdutos(
         preco_custo: produto.precoCusto ?? null,
         ncm: produto.tributacao?.ncm ?? null,
         categoria_id: produto.categoria?.id ?? null,
-        imagem_url: primeiraFoto(produto),
+        // Foto principal: a primeira do Bling.
+        imagem_url: imagens[0]?.url ?? null,
         descricao_curta: produto.descricaoCurta ?? null,
         descricao_complementar: produto.descricaoComplementar ?? null,
         // Primeira localização vinda do Bling. O WMS é a fonte da verdade: se
         // já houver uma localização definida aqui, ela não é sobrescrita.
-        localizacao_wms: produto.estoque?.localizacao?.trim() || null,
+        localizacao_wms: localizacaoDoProduto(produto),
         estoque_minimo: produto.estoque?.minimo ?? 0,
         estoque_maximo: produto.estoque?.maximo ?? 0,
         atualizado_em: new Date(),
+        // Guarda para a gravação das imagens (fora do insert do produto).
+        _imagens: imagens,
+        _localizacao: localizacaoDoProduto(produto),
       };
     });
     try {
       await ctx.db
         .insertInto('produtos')
-        .values(valores)
+        .values(valores.map(({ _imagens, _localizacao, ...linha }) => linha))
         .onConflict((oc) =>
           oc.columns(['empresa_id', 'integracao_id', 'id_bling']).doUpdateSet((eb) => ({
             codigo: eb.ref('excluded.codigo'),
@@ -390,6 +552,7 @@ async function syncProdutos(
         )
         .execute();
       contadores.produtos += lote.length;
+      await gravarImagensELocalizacoes(ctx, empresaId, integracaoId, lote, valores);
     } catch (error) {
       // Um lote inteiro falhou: registra o erro e refaz item a item para isolar
       // o produto problemático em vez de perder todos os outros.
@@ -418,7 +581,7 @@ async function syncProdutos(
             preco_custo: produto.precoCusto ?? null,
             ncm: produto.tributacao?.ncm ?? null,
             categoria_id: produto.categoria?.id ?? null,
-            imagem_url: primeiraFoto(produto),
+            imagem_url: imagensDoProduto(produto)[0]?.url ?? null,
             descricao_curta: produto.descricaoCurta ?? null,
             descricao_complementar: produto.descricaoComplementar ?? null,
             localizacao_wms: produto.estoque?.localizacao?.trim() || null,
@@ -720,6 +883,23 @@ async function syncAnuncios(
               }),
             )
             .execute();
+
+          // Espelha o MLB no produto: a listagem mostra os MLBs associados
+          // e a busca por MLB precisa encontrar o produto.
+          const mlbsDoProduto = await ctx.db
+            .selectFrom('mlb_sku_map')
+            .select('mlb_id')
+            .where('produto_id', '=', produto.id)
+            .execute();
+          await ctx.db
+            .updateTable('produtos')
+            .set({
+              mlb_ids: mlbsDoProduto.map((m) => m.mlb_id),
+              atualizado_em: new Date(),
+            })
+            .where('id', '=', produto.id)
+            .execute();
+
           mapeados.add(mlbId);
           contadores.anuncios += 1;
         } catch (error) {

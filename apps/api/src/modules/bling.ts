@@ -625,29 +625,419 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     return { ok: true, jobs };
   });
 
+  /**
+   * Listagem de produtos com filtros, ordenação e paginação.
+   *
+   * A busca cobre SKU, descrição, código de barras e MLB — o operador digita
+   * qualquer um deles e encontra o produto. Os filtros de estoque e de
+   * localização respondem ao que a operação precisa achar rápido: "o que está
+   * sem bin" e "o que está disponível".
+   */
   app.get('/api/produtos', async (req) => {
     const c = requireEmpresa(req.ctx);
-    const { page, pageSize, search, integracaoId } = z
+    const q = z
       .object({
-        page: z.coerce.number().default(1),
-        pageSize: z.coerce.number().default(20),
-        search: z.string().optional(),
-        /** Filtra o catálogo de uma conexão Bling específica. */
+        page: z.coerce.number().min(1).default(1),
+        pageSize: z.coerce.number().min(1).max(200).default(50),
+        /** Busca global: SKU, descrição, GTIN ou MLB. */
+        search: z.string().trim().optional(),
+        /** Conexão Bling (unidade) do catálogo. */
         integracaoId: z.string().uuid().optional(),
+        /** 'A' ativo | 'I' inativo | 'todos'. */
+        situacao: z.enum(['A', 'I', 'todos']).default('todos'),
+        /** Filtro por posição de estoque. */
+        localizacao: z.string().trim().optional(),
+        /** 'com' só os que têm bin | 'sem' só os que não têm. */
+        localizacaoStatus: z.enum(['com', 'sem']).optional(),
+        /** Disponibilidade de estoque. */
+        disponibilidade: z.enum(['disponivel', 'zerado', 'reservado']).optional(),
+        /** 'com' só os que têm MLB vinculado | 'sem' os que não têm. */
+        mlb: z.enum(['com', 'sem']).optional(),
+        /** Formato do produto no Bling. */
+        formato: z.enum(['S', 'V', 'E']).optional(),
+        /** Modo de separação configurado. */
+        modo: z.enum(['unidade', 'kit', 'medida']).optional(),
+        /** Coluna de ordenação. */
+        orderBy: z
+          .enum([
+            'nome',
+            'codigo',
+            'localizacao_wms',
+            'saldo_fisico',
+            'saldo_virtual',
+            'saldo_disponivel',
+            'situacao',
+            'atualizado_em',
+          ])
+          .default('nome'),
+        order: z.enum(['asc', 'desc']).default('asc'),
       })
       .parse(req.query);
+
     const base = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
-    const porConexao = integracaoId ? base.where('integracao_id', '=', integracaoId) : base;
-    const filtrado = search
-      ? porConexao.where((eb) =>
-          eb.or([eb('codigo', 'ilike', `%${search}%`), eb('nome', 'ilike', `%${search}%`)]),
-        )
-      : porConexao;
+    const porConexao = q.integracaoId ? base.where('integracao_id', '=', q.integracaoId) : base;
+
+    const filtros = (eb: any) => {
+      const condicoes: any[] = [];
+      if (q.search) {
+        const termo = `%${q.search.toLowerCase()}%`;
+        condicoes.push(
+          eb.or([
+            eb('codigo', 'ilike', termo),
+            eb('nome', 'ilike', termo),
+            eb('gtin', 'ilike', termo),
+            eb('mlb_ids', 'any', eb('array', eb.ref('mlb_ids'), 'cs', eb.val(termo.replace(/%/g, '')))),
+          ]),
+        );
+      }
+      if (q.situacao !== 'todos') condicoes.push(eb('situacao', '=', q.situacao));
+      if (q.formato) condicoes.push(eb('formato', '=', q.formato));
+      if (q.modo) condicoes.push(eb('modo_separacao', '=', q.modo));
+      if (q.localizacao)
+        condicoes.push(eb('localizacao_wms', 'ilike', `%${q.localizacao}%`));
+      if (q.localizacaoStatus === 'com')
+        condicoes.push(
+          eb('localizacao_wms', 'is not', null),
+          eb('localizacao_wms', '!=', ''),
+        );
+      if (q.localizacaoStatus === 'sem')
+        condicoes.push(
+          eb.or([eb('localizacao_wms', 'is', null), eb('localizacao_wms', '=', '')]),
+        );
+      if (q.disponibilidade === 'disponivel')
+        condicoes.push(
+          eb('saldo_fisico', '>', eb.ref('saldo_virtual')),
+        );
+      if (q.disponibilidade === 'zerado')
+        condicoes.push(eb('saldo_fisico', '=', 0));
+      if (q.disponibilidade === 'reservado')
+        condicoes.push(
+          eb('saldo_virtual', '>', 0),
+          eb('saldo_fisico', '<=', eb.ref('saldo_virtual')),
+        );
+      if (q.mlb === 'com') condicoes.push(eb('mlb_ids', '!=', []));
+      if (q.mlb === 'sem') condicoes.push(eb('mlb_ids', '=', []));
+      return condicoes.length ? eb.and(condicoes) : undefined;
+    };
+
+    const filtrado = porConexao.where((eb) => filtros(eb));
+
+    // Disponível = físico - reservado.
+    const disponivel = (eb: any) => eb('saldo_fisico', '-', eb.ref('saldo_virtual'));
+
+    const ordenacao =
+      q.orderBy === 'saldo_disponivel'
+        ? (eb2: any) => disponivel(eb2)
+        : (eb2: any) => eb2.ref(q.orderBy);
+
     const [items, total] = await Promise.all([
-      filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
+      filtrado
+        .selectAll()
+        .orderBy(ordenacao as never, q.order)
+        .limit(q.pageSize)
+        .offset((q.page - 1) * q.pageSize)
+        .execute(),
       filtrado.select((eb) => eb.fn.countAll<number>().as('total')).executeTakeFirst(),
     ]);
-    return { items, total: Number(total?.total ?? 0), page, pageSize };
+
+    // Resumo real: contagens sobre o conjunto filtrado.
+    const resumoReal = await (async () => {
+      const baseResumo = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
+      const comFiltro = (extra: any) =>
+        (q.integracaoId
+          ? baseResumo.where('integracao_id', '=', q.integracaoId)
+          : baseResumo
+        ).where((eb: any) => {
+          const conds = filtros(eb);
+          return conds && extra ? eb.and([conds, extra]) : (conds ?? extra);
+        });
+      const [semLoc, semMlb, zerados] = await Promise.all([
+        comFiltro((eb: any) =>
+          eb.or([eb('localizacao_wms', 'is', null), eb('localizacao_wms', '=', '')]),
+        )
+          .select((eb) => eb.fn.countAll<number>().as('total'))
+          .executeTakeFirst(),
+        comFiltro((eb: any) => eb('mlb_ids', '=', eb.val([])))
+          .select((eb) => eb.fn.countAll<number>().as('total'))
+          .executeTakeFirst(),
+        comFiltro((eb: any) => eb('saldo_fisico', '=', 0))
+          .select((eb) => eb.fn.countAll<number>().as('total'))
+          .executeTakeFirst(),
+      ]);
+      return {
+        total: Number(total?.total ?? 0),
+        sem_localizacao: Number(semLoc?.total ?? 0),
+        sem_mlb: Number(semMlb?.total ?? 0),
+        zerados: Number(zerados?.total ?? 0),
+      };
+    })();
+
+    return {
+      items,
+      total: Number(total?.total ?? 0),
+      page: q.page,
+      pageSize: q.pageSize,
+      resumo: resumoReal,
+    };
+  });
+
+  /**
+   * Localizações de estoque de um produto.
+   *
+   * O Bling só guarda UMA posição por produto, mas a operação real precisa de
+   * mais: o mesmo produto pode ocupar várias posições. O WMS mantém a lista
+   * completa em produto_localizacoes e espelha a principal em
+   * produtos.localizacao_wms.
+   */
+  app.get('/api/produtos/:id/localizacoes', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const produto = await r.db
+      .selectFrom('produtos')
+      .select('id')
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .executeTakeFirst();
+    if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+
+    const posicoes = await r.db
+      .selectFrom('produto_localizacoes')
+      .selectAll()
+      .where('produto_id', '=', id)
+      .orderBy('principal', 'desc')
+      .orderBy('localizacao', 'asc')
+      .execute();
+
+    const depositos = await r.db
+      .selectFrom('depositos')
+      .select(['id', 'descricao'])
+      .where('empresa_id', '=', c.empresaId)
+      .execute();
+    const nomeDeposito = new Map(depositos.map((d) => [d.id, d.descricao]));
+
+    return {
+      localizacoes: posicoes.map((p) => ({
+        ...p,
+        deposito_nome: p.deposito_id ? (nomeDeposito.get(p.deposito_id) ?? null) : null,
+        disponivel: Number(p.quantidade ?? 0) - Number(p.quantidade_reservada ?? 0),
+      })),
+    };
+  });
+
+  /** Adiciona ou atualiza uma posição de estoque de um produto. */
+  app.post('/api/produtos/:id/localizacoes', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const b = z
+      .object({
+        /** Para marcar uma posição existente como principal. */
+        posicaoId: z.string().uuid().optional(),
+        localizacao: z.string().trim().max(120).optional(),
+        deposito_id: z.string().uuid().nullish(),
+        quantidade: z.coerce.number().nonnegative().default(0),
+        quantidade_reservada: z.coerce.number().nonnegative().default(0),
+        principal: z.boolean().default(false),
+        observacao: z.string().trim().max(500).nullish(),
+      })
+      .parse(req.body);
+
+    // Marcar uma posição existente como principal.
+    if (b.posicaoId) {
+      const posicao = await r.db
+        .selectFrom('produto_localizacoes')
+        .select(['id', 'localizacao', 'produto_id'])
+        .where('id', '=', b.posicaoId)
+        .where('produto_id', '=', id)
+        .executeTakeFirst();
+      if (!posicao) throw new ApiError(404, 'not_found', 'Posição não encontrada.');
+      await r.db
+        .updateTable('produto_localizacoes')
+        .set({ principal: false, atualizado_em: new Date() })
+        .where('produto_id', '=', id)
+        .execute();
+      await r.db
+        .updateTable('produto_localizacoes')
+        .set({ principal: true, atualizado_em: new Date() })
+        .where('id', '=', posicao.id)
+        .execute();
+      await r.db
+        .updateTable('produtos')
+        .set({ localizacao_wms: posicao.localizacao, atualizado_em: new Date() })
+        .where('id', '=', id)
+        .execute();
+      return { ok: true, id: posicao.id };
+    }
+
+    if (!b.localizacao?.trim())
+      throw new ApiError(400, 'localizacao_obrigatoria', 'Informe a localização.');
+
+    const produto = await r.db
+      .selectFrom('produtos')
+      .select(['id', 'empresa_id', 'integracao_id'])
+      .where('id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
+      .executeTakeFirst();
+    if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+
+    const existente = await r.db
+      .selectFrom('produto_localizacoes')
+      .select('id')
+      .where('produto_id', '=', id)
+      .where('localizacao', '=', b.localizacao)
+      .where('deposito_id', 'is', b.deposito_id ?? null)
+      .executeTakeFirst();
+
+    let posicaoId: string;
+    if (existente) {
+      posicaoId = existente.id;
+      await r.db
+        .updateTable('produto_localizacoes')
+        .set({
+          quantidade: b.quantidade,
+          quantidade_reservada: b.quantidade_reservada,
+          observacao: b.observacao ?? null,
+          principal: b.principal,
+          atualizado_em: new Date(),
+        })
+        .where('id', '=', existente.id)
+        .execute();
+    } else {
+      const criada = await r.db
+        .insertInto('produto_localizacoes')
+        .values({
+          empresa_id: c.empresaId,
+          produto_id: id,
+          integracao_id: produto.integracao_id ?? null,
+          deposito_id: b.deposito_id ?? null,
+          localizacao: b.localizacao,
+          quantidade: b.quantidade,
+          quantidade_reservada: b.quantidade_reservada,
+          principal: b.principal,
+          observacao: b.observacao ?? null,
+          origem: 'wms',
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      posicaoId = criada.id;
+    }
+
+    // "Principal" é a posição mostrada como Localização WMS.
+    if (b.principal) {
+      await r.db
+        .updateTable('produto_localizacoes')
+        .set({ principal: false, atualizado_em: new Date() })
+        .where('produto_id', '=', id)
+        .where('id', '!=', posicaoId)
+        .execute();
+      await r.db
+        .updateTable('produtos')
+        .set({ localizacao_wms: b.localizacao, atualizado_em: new Date() })
+        .where('id', '=', id)
+        .execute();
+    }
+
+    // Movimentação: toda alteração de quantidade fica registrada.
+    await r.db
+      .insertInto('estoque_movimentos')
+      .values({
+        empresa_id: c.empresaId,
+        integracao_id: produto.integracao_id ?? null,
+        produto_id: id,
+        localizacao_id: posicaoId,
+        deposito_id: b.deposito_id ?? null,
+        tipo: 'ajuste',
+        localizacao_destino: b.localizacao,
+        quantidade: b.quantidade,
+        saldo_resultante: b.quantidade,
+        observacao: b.observacao ?? 'Ajuste manual de localização',
+        origem: 'wms',
+      })
+      .execute();
+
+    return { ok: true, id: posicaoId };
+  });
+
+  /** Remove uma posição de estoque. */
+  app.delete('/api/produtos/:id/localizacoes/:posicaoId', async (req) => {
+    const c = requireAdmin(req.ctx);
+    const { id, posicaoId } = z
+      .object({ id: z.string().uuid(), posicaoId: z.string().uuid() })
+      .parse(req.params);
+
+    const posicao = await r.db
+      .selectFrom('produto_localizacoes')
+      .selectAll()
+      .where('id', '=', posicaoId)
+      .where('produto_id', '=', id)
+      .executeTakeFirst();
+    if (!posicao) throw new ApiError(404, 'not_found', 'Localização não encontrada.');
+
+    await r.db.deleteFrom('produto_localizacoes').where('id', '=', posicaoId).execute();
+
+    // Se era a principal, outra posição assume.
+    if (posicao.principal) {
+      const outra = await r.db
+        .selectFrom('produto_localizacoes')
+        .select(['id', 'localizacao'])
+        .where('produto_id', '=', id)
+        .orderBy('localizacao', 'asc')
+        .executeTakeFirst();
+      await r.db
+        .updateTable('produtos')
+        .set({ localizacao_wms: outra?.localizacao ?? null, atualizado_em: new Date() })
+        .where('id', '=', id)
+        .execute();
+      if (outra) {
+        await r.db
+          .updateTable('produto_localizacoes')
+          .set({ principal: true, atualizado_em: new Date() })
+          .where('id', '=', outra.id)
+          .execute();
+      }
+    }
+    return { ok: true };
+  });
+
+  /** Imagens do produto (todas, não só a principal). */
+  app.get('/api/produtos/:id/imagens', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const imagens = await r.db
+      .selectFrom('produto_imagens')
+      .selectAll()
+      .where('produto_id', '=', id)
+      .orderBy('principal', 'desc')
+      .orderBy('ordem', 'asc')
+      .execute();
+    return { imagens };
+  });
+
+  /** Movimentações de estoque de um produto (histórico). */
+  app.get('/api/produtos/:id/movimentos', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { limite } = z.object({ limite: z.coerce.number().default(50) }).parse(req.query);
+    const movimentos = await r.db
+      .selectFrom('estoque_movimentos')
+      .selectAll()
+      .where('produto_id', '=', id)
+      .orderBy('criado_em', 'desc')
+      .limit(limite)
+      .execute();
+    return { movimentos };
+  });
+
+  /** Anúncios do Mercado Livre vinculados a um produto. */
+  app.get('/api/produtos/:id/anuncios', async (req) => {
+    const c = requireEmpresa(req.ctx);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const anuncios = await r.db
+      .selectFrom('mlb_sku_map')
+      .selectAll()
+      .where('produto_id', '=', id)
+      .orderBy('mlb_id', 'asc')
+      .execute();
+    return { anuncios };
   });
 
   app.get('/api/produtos/:id', async (req) => {
@@ -668,13 +1058,16 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = z
       .object({
-        localizacao_wms: z.string().trim().max(120).optional(),
+        localizacao_wms: z.string().trim().max(120).nullish(),
         modo_separacao: z.enum(['unidade', 'kit', 'medida']).optional(),
-        orientacao_medida: z.string().trim().max(500).optional(),
+        // Aceita null: o campo é limpo quando o modo não é "medida". Sem isso,
+        // o PATCH devolvia 400 e NADA era salvo.
+        orientacao_medida: z.string().trim().max(500).nullish(),
         nome: z.string().trim().min(1).max(200).optional(),
         codigo: z.string().trim().min(1).max(100).optional(),
-        gtin: z.string().trim().max(50).optional(),
-        unidade: z.string().trim().max(20).optional(),
+        gtin: z.string().trim().max(50).nullish(),
+        unidade: z.string().trim().max(20).nullish(),
+        observacao: z.string().trim().max(500).nullish(),
       })
       .parse(req.body);
     const atualizado = await r.db
