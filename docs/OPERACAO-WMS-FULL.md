@@ -36,10 +36,13 @@ Copie `.env.example` para `.env` e preencha:
 |----------|----------|
 | `SESSION_SECRET` | Assina o cookie de sessão (32 bytes em base64) |
 | `CREDENTIALS_ENCRYPTION_KEY` | Criptografa tokens OAuth (32 bytes em base64) |
-| `BLING_CLIENT_ID` / `BLING_CLIENT_SECRET` | Aplicativo Bling (cadastro em developer.bling.com.br) |
-| `ML_CLIENT_ID` / `ML_CLIENT_SECRET` | Aplicativo Mercado Livre (cadastro em developers.mercadolivre.com.br) |
 | `WEBHOOK_BASE_URL` | URL pública que o Bling e o ML chamam |
 | `APP_URL` | URL pública da aplicação |
+
+> **As credenciais do Bling e do Mercado Livre NÃO ficam no `.env`.** O Client ID e o
+> Client Secret de cada aplicativo são informados na tela **Configurações → Integrações**
+> e gravados criptografados no banco. A URL de redirecionamento de cada provedor é
+> derivada de `APP_URL` automaticamente.
 
 Gere os segredos com:
 
@@ -167,6 +170,7 @@ Um mesmo produto pode ter vários anúncios no Mercado Livre (MLBs diferentes). 
 | Sintoma | Causa provável | O que fazer |
 |---------|----------------|-------------|
 | Webhook do Bling retorna 401 | Segredo divergente | O segredo do WMS precisa ser o `client_secret` do aplicativo Bling |
+| Sincronização termina com 0 produtos e erros "value out of range for type integer" | Coluna `produtos.id_bling` com tipo insuficiente | Aplicar a migration `0005_id_bling_bigint.sql` (o Bling usa IDs de 11 dígitos) |
 | Webhook responde 2xx mas nada muda | Evento já processado ou fila parada | Verificar a fila `wms-webhook-bling` no Redis |
 | Erro 403 na sincronização | Escopo insuficiente no aplicativo Bling | Revisar escopos e reautorizar |
 | Item da remessa sem bin | Vínculo MLB↔SKU ausente | Conferir `/produtos/lojas` e anúncios no Bling |

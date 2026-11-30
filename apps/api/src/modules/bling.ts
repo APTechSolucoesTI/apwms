@@ -39,18 +39,18 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         .executeTakeFirst(),
       r.db
         .selectFrom('produtos')
-        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .select((eb) => eb.fn.countAll<number>().as('total'))
         .where('empresa_id', '=', c.empresaId)
         .executeTakeFirst(),
       r.db
         .selectFrom('produtos')
-        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .select((eb) => eb.fn.countAll<number>().as('total'))
         .where('empresa_id', '=', c.empresaId)
         .where('formato', '=', 'E')
         .executeTakeFirst(),
       r.db
         .selectFrom('mlb_sku_map')
-        .select((eb) => eb.fn.countAll<string>().as('total'))
+        .select((eb) => eb.fn.countAll<number>().as('total'))
         .where('empresa_id', '=', c.empresaId)
         .executeTakeFirst(),
     ]);
@@ -413,7 +413,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       : base;
     const [items, total] = await Promise.all([
       filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
-      filtrado.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirst(),
+      filtrado.select((eb) => eb.fn.countAll<number>().as('total')).executeTakeFirst(),
     ]);
     return { items, total: Number(total?.total ?? 0), page, pageSize };
   });

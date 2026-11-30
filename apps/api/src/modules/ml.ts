@@ -182,7 +182,7 @@ export function registerMl(app: FastifyInstance, r: Resources) {
     const filtrado = search ? base.where('id_remessa_ml', 'ilike', `%${search}%`) : base;
     const [items, total] = await Promise.all([
       filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
-      filtrado.select((eb) => eb.fn.countAll<string>().as('total')).executeTakeFirst(),
+      filtrado.select((eb) => eb.fn.countAll<number>().as('total')).executeTakeFirst(),
     ]);
     return { items, total: Number(total?.total ?? 0), page, pageSize };
   });

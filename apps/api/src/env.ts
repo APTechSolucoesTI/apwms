@@ -23,12 +23,9 @@ export const envSchema = z.object({
   API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   STORAGE_DIR: z.string().default('./.data/storage').transform(resolveWorkspacePath),
   MAX_UPLOAD_MB: z.coerce.number().min(1).max(25).default(25),
-  BLING_CLIENT_ID: z.string().default(''),
-  BLING_CLIENT_SECRET: z.string().default(''),
-  BLING_REDIRECT_URI: optionalUrl,
-  ML_CLIENT_ID: z.string().default(''),
-  ML_CLIENT_SECRET: z.string().default(''),
-  ML_REDIRECT_URI: optionalUrl,
+  // As credenciais do Bling e do Mercado Livre NÃO vêm do .env: são informadas
+  // na tela Configurações → Integrações e gravadas (criptografadas) no banco.
+  // Só sobram no ambiente os segredos que a aplicação usa para si mesma.
   WEBHOOK_BASE_URL: optionalUrl,
 });
 

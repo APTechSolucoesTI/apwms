@@ -1,4 +1,5 @@
 import type { WorkerContext } from '../context.js';
+import { sql } from '@wms/db';
 import { BlingClient, isBlingApiError, readBlingAuth } from '../integrations/bling-client.js';
 
 type BlingProduto = {
@@ -245,10 +246,15 @@ async function syncProdutos(
     if (pagina > 200) break; // limite defensivo
   }
 
-  for (const produto of produtos) {
-    try {
+  // Grava em lote: um SELECT + INSERT por produto fazia ~12 mil queries em 6 mil
+  // itens. O upsert em lote resolve a performance e cobre o mesmo resultado.
+  const LOTE_GRAVACAO = 200;
+  for (let inicio = 0; inicio < produtos.length; inicio += LOTE_GRAVACAO) {
+    const lote = produtos.slice(inicio, inicio + LOTE_GRAVACAO);
+    const valores = lote.map((produto) => {
       const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
-      const valores = {
+      return {
+        empresa_id: empresaId,
         id_bling: produto.id,
         codigo,
         nome: produto.nome,
@@ -269,22 +275,85 @@ async function syncProdutos(
         estoque_maximo: produto.estoque?.maximo ?? 0,
         atualizado_em: new Date(),
       };
-      const existente = await ctx.db
-        .selectFrom('produtos')
-        .select('id')
-        .where('empresa_id', '=', empresaId)
-        .where('id_bling', '=', produto.id)
-        .executeTakeFirst();
-      if (existente) {
-        await ctx.db.updateTable('produtos').set(valores).where('id', '=', existente.id).execute();
-      } else {
-        await ctx.db.insertInto('produtos').values({ empresa_id: empresaId, ...valores }).execute();
-      }
-      contadores.produtos += 1;
+    });
+    try {
+      await ctx.db
+        .insertInto('produtos')
+        .values(valores)
+        .onConflict((oc) =>
+          oc.columns(['empresa_id', 'id_bling']).doUpdateSet((eb) => ({
+            codigo: eb.ref('excluded.codigo'),
+            nome: eb.ref('excluded.nome'),
+            tipo: eb.ref('excluded.tipo'),
+            situacao: eb.ref('excluded.situacao'),
+            formato: eb.ref('excluded.formato'),
+            unidade: eb.ref('excluded.unidade'),
+            gtin: eb.ref('excluded.gtin'),
+            preco: eb.ref('excluded.preco'),
+            preco_custo: eb.ref('excluded.preco_custo'),
+            ncm: eb.ref('excluded.ncm'),
+            categoria_id: eb.ref('excluded.categoria_id'),
+            imagem_url: eb.ref('excluded.imagem_url'),
+            descricao_curta: eb.ref('excluded.descricao_curta'),
+            descricao_complementar: eb.ref('excluded.descricao_complementar'),
+            // A localização no WMS é a fonte da verdade: a do Bling é só o ponto
+            // de partida. Se já houver uma location definida manualmente, ela
+            // NÃO pode ser sobrescrita a cada sincronização.
+            localizacao_wms: sql<string | null>`coalesce(${sql.ref('produtos.localizacao_wms')}, ${sql.ref('excluded.localizacao_wms')})`,
+            estoque_minimo: eb.ref('excluded.estoque_minimo'),
+            estoque_maximo: eb.ref('excluded.estoque_maximo'),
+            atualizado_em: eb.ref('excluded.atualizado_em'),
+          })),
+        )
+        .execute();
+      contadores.produtos += lote.length;
     } catch (error) {
-      registrarErro(
-        `produto ${produto.id}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      // Um lote inteiro falhou: registra o erro e refaz item a item para isolar
+      // o produto problemático em vez de perder todos os outros.
+      const mensagem = error instanceof Error ? error.message : String(error);
+      registrarErro(`lote de produtos (${lote.length} itens): ${mensagem}`);
+      for (const produto of lote) {
+        try {
+          const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
+          const existente = await ctx.db
+            .selectFrom('produtos')
+            .select('id')
+            .where('empresa_id', '=', empresaId)
+            .where('id_bling', '=', produto.id)
+            .executeTakeFirst();
+          const linha = {
+            id_bling: produto.id,
+            codigo,
+            nome: produto.nome,
+            tipo: produto.tipo || 'P',
+            situacao: produto.situacao || 'A',
+            formato: produto.formato || 'S',
+            unidade: produto.unidade ?? null,
+            gtin: produto.gtin ?? null,
+            preco: produto.preco ?? null,
+            preco_custo: produto.precoCusto ?? null,
+            ncm: produto.tributacao?.ncm ?? null,
+            categoria_id: produto.categoria?.id ?? null,
+            imagem_url: produto.imagemURL ?? null,
+            descricao_curta: produto.descricaoCurta ?? null,
+            descricao_complementar: produto.descricaoComplementar ?? null,
+            localizacao_wms: produto.estoque?.localizacao ?? null,
+            estoque_minimo: produto.estoque?.minimo ?? 0,
+            estoque_maximo: produto.estoque?.maximo ?? 0,
+            atualizado_em: new Date(),
+          };
+          if (existente) {
+            await ctx.db.updateTable('produtos').set(linha).where('id', '=', existente.id).execute();
+          } else {
+            await ctx.db.insertInto('produtos').values({ empresa_id: empresaId, ...linha }).execute();
+          }
+          contadores.produtos += 1;
+        } catch (errorIndividual) {
+          registrarErro(
+            `produto ${produto.id}: ${errorIndividual instanceof Error ? errorIndividual.message : String(errorIndividual)}`,
+          );
+        }
+      }
     }
   }
   return produtos;
