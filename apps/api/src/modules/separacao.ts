@@ -14,7 +14,12 @@ const voltarItemSchema = z.object({
 });
 
 const conferirFinalSchema = z.object({
-  /** Sem NF no WMS: o controle de estoque é feito aqui mesmo. */
+  /**
+   * NF do Mercado Livre. É obrigatória para concluir a remessa — é o controle
+   * do fluxograma: "NF entregue ao financeiro antes de concluir".
+   */
+  nf_numero: z.string().trim().min(1, 'Informe o número da NF').optional(),
+  nf_data: z.string().trim().optional(),
   observacao: z.string().optional(),
 });
 
@@ -152,6 +157,8 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
       .updateTable('remessas_full')
       .set({
         status_wms: 'conferido',
+        nf_numero: b.nf_numero ?? null,
+        nf_data: b.nf_data ? new Date(b.nf_data) : null,
         observacao: b.observacao ?? null,
         atualizado_em: new Date(),
       })
@@ -174,6 +181,14 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
     if (!remessa) throw new ApiError(404, 'not_found', 'Remessa não encontrada.');
     if (remessa.status_wms !== 'conferido')
       throw new ApiError(409, 'nao_conferido', 'A remessa precisa ser conferida antes de concluir.');
+    // Controle do fluxograma: a NF do ML precisa estar registrada antes de
+    // concluir, para o financeiro receber a nota junto com o estoque baixado.
+    if (!remessa.nf_numero)
+      throw new ApiError(
+        409,
+        'nf_ausente',
+        'Registre o número da NF do Mercado Livre antes de concluir a remessa.',
+      );
     const atualizado = await r.db
       .updateTable('remessas_full')
       .set({ status_wms: 'concluido', atualizado_em: new Date() })

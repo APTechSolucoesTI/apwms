@@ -1,8 +1,11 @@
 import { createFileRoute, Link, useParams } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { StatusBadge } from '@/components/common/status-badge';
 import { Badge } from '@/components/ui/badge';
 
@@ -12,15 +15,55 @@ export const Route = createFileRoute('/_app/full_/$id')({
 
 function FullDetalhePage() {
   const { id } = useParams({ from: '/_app/full_/$id' });
+  const queryClient = useQueryClient();
+  const [nfNumero, setNfNumero] = useState('');
+  const [erro, setErro] = useState<string | null>(null);
+
   const { data, isPending } = useQuery({
     queryKey: ['remessa', id],
     queryFn: async () => api<any>(`/api/remessas-full/${id}`),
+  });
+
+  const invalidar = () => queryClient.invalidateQueries({ queryKey: ['remessa', id] });
+
+  const baixarEtiquetas = useMutation({
+    mutationFn: async () => api(`/api/remessas-full/${id}/baixar-etiquetas`, { method: 'POST' }),
+    onSuccess: () => setErro(null),
+    onError: (e: any) => setErro(e?.message ?? 'Não foi possível baixar as etiquetas.'),
+  });
+
+  const conferirFinal = useMutation({
+    mutationFn: async () =>
+      api(`/api/separacao/remessa/${id}/conferir-final`, {
+        method: 'POST',
+        body: { nf_numero: nfNumero.trim() || undefined },
+      }),
+    onSuccess: () => {
+      setErro(null);
+      invalidar();
+    },
+    onError: (e: any) => setErro(e?.message ?? 'A conferência final falhou.'),
+  });
+
+  const concluir = useMutation({
+    mutationFn: async () => api(`/api/separacao/remessa/${id}/concluir`, { method: 'POST' }),
+    onSuccess: () => {
+      setErro(null);
+      invalidar();
+    },
+    onError: (e: any) => setErro(e?.message ?? 'Não foi possível concluir a remessa.'),
   });
 
   if (isPending) return <div className="py-20 text-center">Carregando…</div>;
   if (!data) return <div className="py-20 text-center">Remessa não encontrada.</div>;
 
   const { remessa, itens, volumes } = data;
+  const pendentes = (itens ?? []).filter(
+    (i: any) => Number(i.qtd_coletada ?? 0) < Number(i.qtd_confirmada ?? 0) || i.status_item === 'erro',
+  ).length;
+  const emSeparacao = remessa.status_wms === 'rascunho' || remessa.status_wms === 'separando';
+  const conferida = remessa.status_wms === 'conferido';
+  const concluida = remessa.status_wms === 'concluido';
 
   return (
     <div className="space-y-6">
@@ -29,12 +72,35 @@ function FullDetalhePage() {
           <Button variant="outline" size="sm">← Voltar</Button>
         </Link>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm">Baixar etiquetas</Button>
-          <Button onClick={() => window.location.replace('/coletor')}>
-            Separar no coletor
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => baixarEtiquetas.mutate()}
+            disabled={baixarEtiquetas.isPending}
+          >
+            {baixarEtiquetas.isPending ? 'Baixando…' : 'Baixar etiquetas'}
           </Button>
+          {emSeparacao && (
+            <Button onClick={() => window.location.replace('/coletor')}>
+              Separar no coletor
+            </Button>
+          )}
+          {conferida && (
+            <Button
+              onClick={() => concluir.mutate()}
+              disabled={concluir.isPending || !remessa.nf_numero}
+            >
+              {concluir.isPending ? 'Concluindo…' : 'Concluir remessa'}
+            </Button>
+          )}
         </div>
       </div>
+
+      {erro && (
+        <div className="rounded-lg border border-danger/40 bg-danger-bg px-4 py-3 text-sm text-danger-fg">
+          {erro}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Card className="md:col-span-3">
@@ -63,6 +129,39 @@ function FullDetalhePage() {
                 <dd>{remessa.etiquetas_baixadas_em ? new Date(remessa.etiquetas_baixadas_em).toLocaleString('pt-BR') : '—'}</dd>
               </div>
             </dl>
+
+            {emSeparacao && (
+              <div className="mt-4 space-y-3 rounded-lg border border-border p-4">
+                <div className="text-sm font-semibold">Conferência final</div>
+                <p className="text-xs text-muted-foreground">
+                  {pendentes > 0
+                    ? `Faltam ${pendentes} item(ns) para conferir antes de liberar a remessa.`
+                    : 'Todos os itens conferem com a lista do Mercado Livre. Registre a NF para liberar.'}
+                </p>
+                <div className="space-y-1">
+                  <Label htmlFor="nf_numero">Número da NF do Mercado Livre</Label>
+                  <Input
+                    id="nf_numero"
+                    value={nfNumero}
+                    onChange={(e) => setNfNumero(e.target.value)}
+                    placeholder="Ex.: 000123456"
+                    disabled={pendentes > 0}
+                  />
+                </div>
+                <Button
+                  onClick={() => conferirFinal.mutate()}
+                  disabled={conferirFinal.isPending || pendentes > 0 || !nfNumero.trim()}
+                >
+                  {conferirFinal.isPending ? 'Conferindo…' : 'Conferir e liberar para envio'}
+                </Button>
+              </div>
+            )}
+
+            {conferida && !remessa.nf_numero && (
+              <div className="mt-4 rounded-lg border border-warning/40 bg-warning-bg px-4 py-3 text-sm text-warning-fg">
+                A NF do Mercado Livre não foi registrada. Sem ela a remessa não pode ser concluída.
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -72,7 +171,7 @@ function FullDetalhePage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {itens.map((item: any) => (
+              {(itens ?? []).map((item: any) => (
                 <div key={item.id} className="flex items-center justify-between gap-3">
                   <div className="flex-1">
                     <div className="text-xs font-medium">{item.sku || item.titulo || 'Item'}</div>
@@ -84,6 +183,11 @@ function FullDetalhePage() {
                   </div>
                 </div>
               ))}
+              {concluida && (
+                <div className="pt-2 text-xs text-muted-foreground">
+                  Remessa concluída — estoque baixado no Bling.
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -107,7 +211,7 @@ function FullDetalhePage() {
               </tr>
             </thead>
             <tbody>
-              {itens.map((item: any) => (
+              {(itens ?? []).map((item: any) => (
                 <tr key={item.id} className="border-b border-border hover:bg-muted/50">
                   <td className="py-2 font-mono text-xs">{item.sku}</td>
                   <td className="py-2">{item.titulo}</td>
@@ -141,7 +245,20 @@ function FullDetalhePage() {
                 {volumes.map((v: any) => (
                   <tr key={v.id} className="border-b border-border">
                     <td className="py-2 font-mono text-xs">{v.numero_volume}</td>
-                    <td className="py-2 text-right">{v.etiqueta_url ? 'Disponível' : 'Pendente'}</td>
+                    <td className="py-2 text-right">
+                      {v.etiqueta_url ? (
+                        <a
+                          href={v.etiqueta_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline underline-offset-4"
+                        >
+                          Abrir etiqueta
+                        </a>
+                      ) : (
+                        'Pendente'
+                      )}
+                    </td>
                     <td className="py-2 text-right text-xs">{v.impresso_em ? new Date(v.impresso_em).toLocaleString('pt-BR') : '—'}</td>
                   </tr>
                 ))}
