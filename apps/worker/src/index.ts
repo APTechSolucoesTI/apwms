@@ -59,7 +59,12 @@ const workers = QUEUE_NAMES.map(
           throw error;
         }
       },
-      { connection: redis },
+      {
+        connection: redis,
+        // O prefixo precisa ser idêntico ao da API (createQueues), senão o worker
+        // consome filas diferentes das que a API publica e os jobs ficam parados.
+        prefix: 'wms',
+      },
     ),
 );
 

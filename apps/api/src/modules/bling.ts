@@ -96,6 +96,38 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const b = connectSchema.parse(req.body);
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
+    // Valida as credenciais antes de salvar: o Bling responde invalid_client quando
+    // client_id e client_secret estão trocados ou incorretos. Sem esta checagem o
+    // sistema aceitaria credenciais inválidas e só falharia depois, no callback.
+    const basicAuth = Buffer.from(`${b.client_id}:${b.client_secret}`).toString('base64');
+    const validacao = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: '1.0',
+        Authorization: `Basic ${basicAuth}`,
+      },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: 'validacao' }),
+    });
+    if (!validacao.ok) {
+      const corpo = await validacao.text();
+      let mensagem = corpo.slice(0, 300);
+      try {
+        const erro = JSON.parse(corpo) as { error?: { description?: string; message?: string } };
+        mensagem = erro.error?.description ?? erro.error?.message ?? mensagem;
+      } catch {
+        /* mantém o corpo bruto */
+      }
+      // invalid_grant significa credenciais válidas: só o código de autorização é inválido.
+      const credenciaisOk = /invalid_grant/i.test(corpo);
+      if (!credenciaisOk)
+        throw new ApiError(
+          400,
+          'credenciais_invalidas',
+          `O Bling recusou o Client ID ou o Client Secret. Verifique se não foram trocados. (${mensagem})`,
+        );
+    }
+
     // Salva o client_secret criptografado associado ao client_id para usar no callback
     const agora = new Date();
     const existente = await r.db
@@ -105,7 +137,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .where('client_id', '=', b.client_id)
       .executeTakeFirst();
 
+    let integracaoId: string;
     if (existente) {
+      integracaoId = existente.id;
       await r.db
         .updateTable('integracao_bling')
         .set({
@@ -115,7 +149,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         .where('id', '=', existente.id)
         .execute();
     } else {
-      await r.db
+      const criada = await r.db
         .insertInto('integracao_bling')
         .values({
           empresa_id: c.empresaId,
@@ -123,11 +157,17 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
           atualizado_em: agora,
         })
-        .execute();
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      integracaoId = criada.id;
     }
 
-    // Passa o client_id como state (base64) para o callback saber qual integração atualizar
-    const state = Buffer.from(b.client_id).toString('base64');
+    // O state leva o id da integração e o client_id (base64) para que o callback
+    // funcione mesmo sem cookie de sessão (o navegador pode não enviar o cookie
+    // ao voltar do Bling) e ainda assim saiba qual empresa e credencial usar.
+    const state = Buffer.from(
+      JSON.stringify({ integracaoId: integracaoId, clientId: b.client_id }),
+    ).toString('base64url');
 
     const url = new URL('https://www.bling.com.br/Api/v3/oauth/authorize');
     url.searchParams.set('response_type', 'code');
@@ -138,29 +178,35 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   });
 
   app.get('/api/integrations/bling/callback', async (req) => {
-    const c = requireEmpresa(req.ctx);
     const query = z.object({ code: z.string(), state: z.string().optional() }).parse(req.query);
 
-    const clientId = query.state ? Buffer.from(query.state, 'base64').toString('utf8') : undefined;
-    if (!clientId) throw new ApiError(400, 'invalid_state', 'Parâmetro de estado inválido.');
+    // O state carrega { integracaoId, clientId } em base64url. Usamos a integração
+    // para recuperar empresa e credencial: assim o callback funciona mesmo sem
+    // cookie de sessão (o navegador pode não enviá-lo ao voltar do Bling).
+    const state = z
+      .object({ integracaoId: z.string().uuid(), clientId: z.string().min(1) })
+      .parse(
+        JSON.parse(
+          Buffer.from(query.state ?? '', 'base64url').toString('utf8') || '{}',
+        ) as unknown,
+      );
 
-    // Busca a integração para recuperar o client_secret criptografado
     const existente = await r.db
       .selectFrom('integracao_bling')
       .selectAll()
-      .where('empresa_id', '=', c.empresaId)
-      .where('client_id', '=', clientId)
+      .where('id', '=', state.integracaoId)
       .executeTakeFirst();
     if (!existente || !existente.encrypted_client_secret) {
       throw new ApiError(400, 'integracao_nao_encontrada', 'Integração Bling não encontrada. Conecte novamente.');
     }
+    const empresaId = existente.empresa_id;
+    const clientId = state.clientId;
 
     const clientSecret = decryptSecret(existente.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
 
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
     // Troca o código por access_token usando Basic Auth (client_id:client_secret no cabeçalho).
-    // Atenção: o host do token é api.bling.com.br (o authorize é www.bling.com.br).
     const tokenUrl = new URL('https://api.bling.com.br/Api/v3/oauth/token');
     const params = new URLSearchParams();
     params.set('grant_type', 'authorization_code');
@@ -185,7 +231,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       await r.db
         .insertInto('sincronizacao_log')
         .values({
-          empresa_id: c.empresaId,
+          empresa_id: empresaId,
           provedor: 'bling',
           tipo: 'oauth',
           status: 'erro',
@@ -226,38 +272,25 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     }
 
     const agora = new Date();
-    const conectado_em = expiresIn ? new Date(Date.now() + expiresIn * 1000) : agora;
+    const conectadoEm = expiresIn ? new Date(Date.now() + expiresIn * 1000) : agora;
 
-    if (existente) {
-      await r.db
-        .updateTable('integracao_bling')
-        .set({
-          encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
-          encrypted_refresh_token: refreshToken ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY) : null,
-          empresa_bling_id: empresaBlingId ?? null,
-          conectado_em,
-          atualizado_em: agora,
-        })
-        .where('id', '=', existente.id)
-        .execute();
-    } else {
-      await r.db
-        .insertInto('integracao_bling')
-        .values({
-          empresa_id: c.empresaId,
-          client_id: clientId,
-          encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
-          encrypted_refresh_token: refreshToken ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY) : null,
-          empresa_bling_id: empresaBlingId ?? null,
-          conectado_em,
-          atualizado_em: agora,
-        })
-        .execute();
-    }
+    await r.db
+      .updateTable('integracao_bling')
+      .set({
+        encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
+        encrypted_refresh_token: refreshToken
+          ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY)
+          : existente.encrypted_refresh_token,
+        empresa_bling_id: empresaBlingId ?? null,
+        conectado_em: conectadoEm,
+        atualizado_em: agora,
+      })
+      .where('id', '=', state.integracaoId)
+      .execute();
 
     await r.db.insertInto('auditoria').values({
-      empresa_id: c.empresaId,
-      usuario_id: c.userId,
+      empresa_id: empresaId,
+      usuario_id: req.ctx?.userId ?? null,
       acao: 'bling.integracao.conectada',
       entidade_tipo: 'integracao',
       metadados: { client_id: clientId, empresa_bling_id: empresaBlingId ?? null },
@@ -266,7 +299,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     // Dispara sincronização automática de produtos, estoque, estrutura e anúncios
     const job = await r.queues['wms-sync-bling'].add(
       'sync',
-      { empresaId: c.empresaId },
+      { empresaId },
       { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
     );
 
@@ -274,13 +307,11 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><title>Bling conectado</title></head>
-<body>
+<body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center">
   <h2>✅ Bling conectado com sucesso!</h2>
   <p>A sincronização de produtos, kits, estoque e anúncios Mercado Livre foi iniciada automaticamente.</p>
   <p>Job de sincronização: <code>${job.id}</code></p>
-  <script>
-    setTimeout(() => { window.close(); }, 3000);
-  </script>
+  <p><a href="/_app/settings/integracao">Ver o status da sincronização</a></p>
 </body>
 </html>`,
       {
