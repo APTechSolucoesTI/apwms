@@ -149,6 +149,11 @@ const REQUISICOES_POR_SEGUNDO = 2;
 const ESPERA_MINIMA_MS = 1000 / REQUISICOES_POR_SEGUNDO;
 /** Tentativas extras quando a API responde 429. */
 const TENTATIVAS_429 = 5;
+/**
+ * Tempo máximo de uma requisição. Sem isso, uma chamada que nunca responde
+ * trava a sincronização inteira em "processando".
+ */
+const TIMEOUT_REQUISICAO_MS = 30_000;
 
 /**
  * Orçamento diário de requisições por token.
@@ -240,15 +245,34 @@ export class BlingClient {
       let tentativa = 0;
       for (;;) {
         await this.aguardarVaga();
-        const response = await fetch(url, {
-          method: options.method ?? 'GET',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-        });
+        // Timeout: sem ele, uma requisição que nunca responde deixa a
+        // sincronização travada em "processando" para sempre.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), TIMEOUT_REQUISICAO_MS);
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            method: options.method ?? 'GET',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            signal: controller.signal,
+            ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+          });
+        } catch (error) {
+          clearTimeout(timer);
+          if ((error as Error).name === 'AbortError') {
+            // Timeout não é 429: repetir não adianta.
+            throw new BlingApiError(
+              408,
+              `Tempo esgotado (${TIMEOUT_REQUISICAO_MS / 1000}s) em ${path}. A requisição foi abortada.`,
+            );
+          }
+          throw error;
+        }
+        clearTimeout(timer);
         if (response.ok) {
           if (response.status === 204) return undefined as T;
           return (await response.json()) as T;

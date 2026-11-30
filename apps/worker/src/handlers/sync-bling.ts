@@ -173,6 +173,7 @@ export async function handleSyncBling(
     );
 
     await syncDepositos(ctx, client, empresaId, contadores, registrarErro, integracaoId);
+    ctx.log.info({ empresaId, integracaoId }, 'Sync Bling: depósitos concluído');
     const produtos = await syncProdutos(
       ctx,
       client,
@@ -181,9 +182,13 @@ export async function handleSyncBling(
       registrarErro,
       integracaoId,
     );
+    ctx.log.info({ empresaId, integracaoId, produtos: produtos.length }, 'Sync Bling: produtos concluído');
     await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro, integracaoId);
+    ctx.log.info({ empresaId, integracaoId, kits: contadores.kits }, 'Sync Bling: estruturas concluído');
     await syncSaldos(ctx, client, empresaId, produtos, contadores, registrarErro, integracaoId);
+    ctx.log.info({ empresaId, integracaoId, saldos: contadores.saldos }, 'Sync Bling: saldos concluído');
     await syncAnuncios(ctx, client, empresaId, contadores, registrarErro, integracaoId);
+    ctx.log.info({ empresaId, integracaoId, anuncios: contadores.anuncios }, 'Sync Bling: anúncios concluído');
 
     await fecharLog(ctx, logId, contadores.erros > 0 ? 'erro' : 'concluido', {
       encontrados: produtos.length,
@@ -631,6 +636,19 @@ async function syncAnuncios(
 
   // O Bling só devolve anúncios da loja (idLoja) solicitada, então percorremos
   // cada loja Mercado Livre e paginamos dentro dela.
+  //
+  // O detalhe de cada anúncio (que traz produto.id) é uma requisição por
+  // anúncio — com centenas de anúncios isso estoura o orçamento. Por isso os
+  // anúncios já mapeados são pulados: só buscamos o detalhe dos que ainda
+  // não têm vínculo salvo.
+  const jaMapeados = await ctx.db
+    .selectFrom('mlb_sku_map')
+    .select('mlb_id')
+    .where('empresa_id', '=', empresaId)
+    .where('integracao_id', '=', integracaoId ?? null)
+    .execute();
+  const mapeados = new Set(jaMapeados.map((row) => row.mlb_id));
+
   for (const idLoja of lojas) {
     let pagina = 1;
     for (;;) {
@@ -656,6 +674,11 @@ async function syncAnuncios(
       for (const anuncio of anuncios) {
         const mlbId = anuncio.anuncioLoja?.id;
         if (!mlbId) continue;
+        // Já temos o vínculo MLB↔SKU: não gastamos requisição com o detalhe.
+        if (mapeados.has(mlbId)) {
+          contadores.anuncios += 1;
+          continue;
+        }
         let produtoBlingId: number | undefined;
         try {
           const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`);
@@ -697,6 +720,7 @@ async function syncAnuncios(
               }),
             )
             .execute();
+          mapeados.add(mlbId);
           contadores.anuncios += 1;
         } catch (error) {
           registrarErro(
