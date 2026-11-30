@@ -5,36 +5,77 @@
 --
 -- O vínculo correto é a conexão que tem access_token: é a única que de fato
 -- sincronizou o catálogo.
+--
+-- Esta migration é idempotente: pode ser executada mais de uma vez sem
+-- falhar. Produtos que já tenham integracao_id são deixados em branco. Quando
+-- há produtos com o mesmo id_bling na mesma empresa (mesmo SKU em unidades
+-- diferentes), apenas um é vinculado para não violar o índice único
+-- (empresa_id, integracao_id, id_bling).
+
+-- Produtos: vincula os sem integracao_id à conexão autorizada.
 UPDATE produtos p
-SET integracao_id = i.id
-FROM integracao_bling i
-WHERE i.empresa_id = p.empresa_id
-  AND p.integracao_id IS NULL
-  AND i.encrypted_access_token IS NOT NULL;
+SET integracao_id = i.id, atualizado_em = now()
+FROM (
+  SELECT DISTINCT ON (p2.id_bling) p2.id, p2.empresa_id, p2.id_bling
+  FROM produtos p2
+  WHERE p2.integracao_id IS NULL
+    AND p2.id_bling IS NOT NULL
+  ORDER BY p2.id_bling, p2.id
+) candidato
+JOIN integracao_bling i
+  ON i.empresa_id = candidato.empresa_id
+ AND i.encrypted_access_token IS NOT NULL
+WHERE p.id = candidato.id;
 
--- O mesmo para o mapeamento MLB e os depósitos.
+-- Mesmo raciocínio para o mapeamento MLB: um mesmo MLB não pode apontar para
+-- dois produtos de unidades diferentes.
 UPDATE mlb_sku_map m
-SET integracao_id = i.id
-FROM integracao_bling i
-WHERE i.empresa_id = m.empresa_id
-  AND m.integracao_id IS NULL
-  AND i.encrypted_access_token IS NOT NULL;
+SET integracao_id = i.id, atualizado_em = now()
+FROM (
+  SELECT DISTINCT ON (m2.mlb_id) m2.id, m2.empresa_id, m2.mlb_id
+  FROM mlb_sku_map m2
+  WHERE m2.integracao_id IS NULL
+  ORDER BY m2.mlb_id, m2.id
+) candidato
+JOIN integracao_bling i
+  ON i.empresa_id = candidato.empresa_id
+ AND i.encrypted_access_token IS NOT NULL
+WHERE m.id = candidato.id;
 
+-- Mesmo raciocínio para depósitos (a tabela não tem atualizado_em).
 UPDATE depositos d
 SET integracao_id = i.id
-FROM integracao_bling i
-WHERE i.empresa_id = d.empresa_id
-  AND d.integracao_id IS NULL
-  AND i.encrypted_access_token IS NOT NULL;
+FROM (
+  SELECT DISTINCT ON (d2.descricao) d2.id, d2.empresa_id, d2.descricao
+  FROM depositos d2
+  WHERE d2.integracao_id IS NULL
+  ORDER BY d2.descricao, d2.id
+) candidato
+JOIN integracao_bling i
+  ON i.empresa_id = candidato.empresa_id
+ AND i.encrypted_access_token IS NOT NULL
+WHERE d.id = candidato.id;
 
--- Diagnóstico: quantos produtos seguem sem vínculo. Se sobrar algum, é porque
--- a empresa não tem nenhuma conexão autorizada.
+-- Diagnóstico: relató quais registros seguem sem vínculo. Se sobrar algo, é porque
+-- a empresa não tem nenhuma conexão autorizada, ou porque há chaves duplicadas
+-- que não podem ser vinculadas sem perder dados.
 DO $$
 DECLARE
-  orfaos integer;
+  prod_sem_vinculo integer;
+  mlb_sem_vinculo integer;
+  dep_sem_vinculo integer;
 BEGIN
-  SELECT count(*) INTO orfaos FROM produtos WHERE integracao_id IS NULL;
-  IF orfaos > 0 THEN
-    RAISE NOTICE 'produtos sem vínculo de conexão: %', orfaos;
+  SELECT count(*) INTO prod_sem_vinculo FROM produtos WHERE integracao_id IS NULL AND id_bling IS NOT NULL;
+  SELECT count(*) INTO mlb_sem_vinculo FROM mlb_sku_map WHERE integracao_id IS NULL;
+  SELECT count(*) INTO dep_sem_vinculo FROM depositos WHERE integracao_id IS NULL;
+
+  IF prod_sem_vinculo > 0 THEN
+    RAISE NOTICE 'produtos sem vínculo de conexão: %', prod_sem_vinculo;
+  END IF;
+  IF mlb_sem_vinculo > 0 THEN
+    RAISE NOTICE 'mlb_sku_map sem vínculo de conexão: %', mlb_sem_vinculo;
+  END IF;
+  IF dep_sem_vinculo > 0 THEN
+    RAISE NOTICE 'depósitos sem vínculo de conexão: %', dep_sem_vinculo;
   END IF;
 END $$;
