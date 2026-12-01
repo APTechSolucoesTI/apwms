@@ -1,7 +1,7 @@
 -- Multi-tenant: a Nadel tem três empresas no Bling (Nadel CNC, Nadel Pneumática e
 -- Nadel Ferramentas). Cada uma tem sua própria credencial, seu próprio token e
 -- seu próprio catálogo. A tabela integracao_bling guardava UM registro por
--- empresa do WMS, o que impossibilitou conectar as três.
+-- empresa do WMS, o que impossibilizou conectar as três.
 --
 -- A migration dá identidade própria à integração: nome, empresa do Bling e
 -- vínculo do catálogo sincronizado com a conexão de origem.
@@ -62,26 +62,42 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_integracao_bling_empresa_nome
 
 -- Os produtos já sincronizados pertencem à integração existente da empresa.
 --
--- Cada produto é vinculado a UMA conexão. O UPDATE anterior (FROM integracao_bling
--- com NOT EXISTS sobre as outras conexões) vinculava o mesmo produto a TODAS as
--- conexões da empresa, e o índice único (empresa_id, integracao_id, id_bling)
--- derrubava a migration. Aqui a escolha é explícita: uma linha por produto,
--- com a conexão autorizada mais antiga.
-WITH candidatas AS (
+-- Cada produto é vinculado a UMA conexão (a autorizada mais antiga). O UPDATE
+-- anterior (FROM integracao_bling com NOT EXISTS sobre as outras conexões)
+-- vinculava o mesmo produto a TODAS as conexões da empresa, e o índice único
+-- (empresa_id, integracao_id, id_bling) derrubava a migration.
+--
+-- Quando há produtos com o mesmo id_bling na mesma empresa (mesmo SKU em
+-- unidades diferentes do Bling), só um é vinculado: os demais ficam sem
+-- vínculo, disponíveis para revisão. E nenhum produto é vinculado se já
+-- existe outro com o mesmo id_bling vinculado -- senão o índice único
+-- (empresa_id, integracao_id, id_bling) seria violado.
+WITH conexoes_autorizadas AS (
+  SELECT id, empresa_id
+  FROM integracao_bling
+  WHERE encrypted_access_token IS NOT NULL
+),
+candidatos AS (
   SELECT DISTINCT ON (p.empresa_id, p.id_bling)
     p.id,
     i.id AS integracao_id
   FROM produtos p
-  JOIN integracao_bling i
+  JOIN conexoes_autorizadas i
     ON i.empresa_id = p.empresa_id
-   AND i.encrypted_access_token IS NOT NULL
   WHERE p.integracao_id IS NULL
     AND p.id_bling IS NOT NULL
-  ORDER BY p.empresa_id, p.id_bling, i.conectado_em NULLS LAST, i.id
+    AND NOT EXISTS (
+      SELECT 1
+      FROM produtos ja_vinculado
+      WHERE ja_vinculado.empresa_id = p.empresa_id
+        AND ja_vinculado.integracao_id IS NOT NULL
+        AND ja_vinculado.id_bling = p.id_bling
+    )
+  ORDER BY p.empresa_id, p.id_bling, p.id
 )
 UPDATE produtos p
-SET integracao_id = c.integracao_id
-FROM candidatas c
+SET integracao_id = c.integracao_id, atualizado_em = now()
+FROM candidatos c
 WHERE p.id = c.id;
 
 -- Índice único do catálogo por conexão: o mesmo id de produto pode existir em
