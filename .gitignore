@@ -13,3 +13,8 @@ __pycache__/
 .tanstack/
 docker-compose.override.yml
 *.dump
+
+# Ferramentas locais de diagnostico
+.tools/
+ct.json
+dep.json
