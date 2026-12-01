@@ -16,7 +16,7 @@
 -- ---------------------------------------------------------------------------
 -- Localizações: as posições de estoque ocupadas por um produto.
 -- ---------------------------------------------------------------------------
-CREATE TABLE produto_localizacoes (
+CREATE TABLE IF NOT EXISTS produto_localizacoes (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   empresa_id uuid NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
   produto_id uuid NOT NULL REFERENCES produtos(id) ON DELETE CASCADE,
@@ -52,7 +52,7 @@ COMMENT ON COLUMN produto_localizacoes.origem IS
 -- ---------------------------------------------------------------------------
 -- Movimentações: toda entrada e saída é registrada.
 -- ---------------------------------------------------------------------------
-CREATE TABLE estoque_movimentos (
+CREATE TABLE IF NOT EXISTS estoque_movimentos (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   empresa_id uuid NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
   integracao_id uuid REFERENCES integracao_bling(id) ON DELETE SET NULL,
@@ -95,7 +95,7 @@ COMMENT ON TABLE estoque_movimentos IS
 -- ---------------------------------------------------------------------------
 -- Saldos por depósito: o que o Bling devolve em /estoques/saldos.
 -- ---------------------------------------------------------------------------
-CREATE TABLE produto_saldos (
+CREATE TABLE IF NOT EXISTS produto_saldos (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   empresa_id uuid NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
   integracao_id uuid REFERENCES integracao_bling(id) ON DELETE CASCADE,
@@ -119,7 +119,7 @@ COMMENT ON TABLE produto_saldos IS
 -- ---------------------------------------------------------------------------
 -- Múltiplas imagens: o Bling devolve todas as fotos do produto.
 -- ---------------------------------------------------------------------------
-CREATE TABLE produto_imagens (
+CREATE TABLE IF NOT EXISTS produto_imagens (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   empresa_id uuid NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
   produto_id uuid NOT NULL REFERENCES produtos(id) ON DELETE CASCADE,
