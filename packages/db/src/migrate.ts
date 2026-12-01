@@ -32,11 +32,16 @@ export async function migrate(
       }
       await client.query('begin');
       try {
+        // Log de progresso: sem isso, uma migration que falha deixa o operador
+        // sem saber qual era. O erro do Postgres não diz o arquivo.
+        console.info(`[migrate] aplicando ${file}`);
         await client.query(contents);
         await client.query('insert into schema_migrations (version, checksum) values ($1, $2)', [file, checksum]);
         await client.query('commit');
+        console.info(`[migrate] aplicada ${file}`);
       } catch (error) {
         await client.query('rollback');
+        console.error(`[migrate] FALHOU ${file}:`, error instanceof Error ? error.message : error);
         throw error;
       }
     }
