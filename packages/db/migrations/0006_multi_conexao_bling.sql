@@ -61,15 +61,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_integracao_bling_empresa_nome
   ON integracao_bling(empresa_id, nome);
 
 -- Os produtos já sincronizados pertencem à integração existente da empresa.
+--
+-- Cada produto é vinculado a UMA conexão. O UPDATE anterior (FROM integracao_bling
+-- com NOT EXISTS sobre as outras conexões) vinculava o mesmo produto a TODAS as
+-- conexões da empresa, e o índice único (empresa_id, integracao_id, id_bling)
+-- derrubava a migration. Aqui a escolha é explícita: uma linha por produto,
+-- com a conexão autorizada mais antiga.
+WITH candidatas AS (
+  SELECT DISTINCT ON (p.empresa_id, p.id_bling)
+    p.id,
+    i.id AS integracao_id
+  FROM produtos p
+  JOIN integracao_bling i
+    ON i.empresa_id = p.empresa_id
+   AND i.encrypted_access_token IS NOT NULL
+  WHERE p.integracao_id IS NULL
+    AND p.id_bling IS NOT NULL
+  ORDER BY p.empresa_id, p.id_bling, i.conectado_em NULLS LAST, i.id
+)
 UPDATE produtos p
-SET integracao_id = i.id
-FROM integracao_bling i
-WHERE i.empresa_id = p.empresa_id
-  AND p.integracao_id IS NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM integracao_bling j
-    WHERE j.empresa_id = p.empresa_id AND j.id <> i.id
-  );
+SET integracao_id = c.integracao_id
+FROM candidatas c
+WHERE p.id = c.id;
 
 -- Índice único do catálogo por conexão: o mesmo id de produto pode existir em
 -- duas unidades (Bling dá ids globais, mas o WMS isola por conexão). É o que
