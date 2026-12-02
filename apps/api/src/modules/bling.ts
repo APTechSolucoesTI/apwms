@@ -302,7 +302,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const empresaId = existente.empresa_id;
     const clientId = state.clientId;
     const limiter = new BlingRateLimiter(
-      r.redis, blingRateScope(existente.empresa_bling_id, existente.id), r.env.BLING_ORCAMENTO_DIARIO,
+      r.redis, blingRateScope(existente.empresa_bling_id, existente.id),
     );
 
     const clientSecret = decryptSecret(state.encryptedClientSecret, r.env.CREDENTIALS_ENCRYPTION_KEY);
@@ -453,7 +453,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       );
 
     const limiter = new BlingRateLimiter(
-      r.redis, blingRateScope(row.empresa_bling_id, row.id), r.env.BLING_ORCAMENTO_DIARIO,
+      r.redis, blingRateScope(row.empresa_bling_id, row.id),
     );
     const headers = {
       Authorization: 'Bearer ' + decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY),
@@ -556,6 +556,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         pageSize: z.coerce.number().int().min(1).max(200).default(50),
         /** Busca global: SKU, descrição, GTIN ou MLB. */
         search: z.string().trim().max(150).optional(),
+        catalogo: z.enum(['operacional', 'legado', 'todos']).default('operacional'),
         /** Conexão Bling (unidade) do catálogo. */
         integracaoId: z.string().uuid().optional(),
         /** 'A' ativo | 'I' inativo | 'todos'. */
@@ -595,6 +596,24 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     const filtros = (eb: ExpressionBuilder<DB, 'produtos'>) => {
       const condicoes: Expression<SqlBool>[] = [];
+      if (q.catalogo !== 'todos') {
+        const sku = sql<string>`lower(btrim(${eb.ref('produtos.codigo')}))`;
+        const copiaAnterior = eb.and([
+          eb('produtos.integracao_id', 'is', null),
+          eb('produtos.id_bling', 'is not', null),
+          eb(sku, '!=', ''),
+          eb.exists(
+            eb.selectFrom('produtos as vinculado')
+              .select('vinculado.id')
+              .whereRef('vinculado.empresa_id', '=', 'produtos.empresa_id')
+              .whereRef('vinculado.id_bling', '=', 'produtos.id_bling')
+              .where('vinculado.integracao_id', 'is not', null)
+              .where('vinculado.id_bling', 'is not', null)
+              .where((interno) => interno(sql<string>`lower(btrim(${interno.ref('vinculado.codigo')}))`, '=', sku)),
+          ),
+        ]);
+        condicoes.push(q.catalogo === 'legado' ? copiaAnterior : eb.not(copiaAnterior));
+      }
       if (q.search) {
         const termo = `%${q.search.toLowerCase()}%`;
         condicoes.push(
@@ -1002,7 +1021,13 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .orderBy('principal', 'desc')
       .orderBy('ordem', 'asc')
       .execute();
-    return { imagens };
+    return {
+      imagens: imagens.map(({ url_armazenada, url, url_miniatura, ...imagem }) => ({
+        ...imagem,
+        url: url_armazenada ?? url,
+        url_miniatura: url_armazenada ?? url_miniatura,
+      })),
+    };
   });
 
   /** Movimentações de estoque de um produto (histórico). */

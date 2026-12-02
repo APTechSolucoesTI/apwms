@@ -47,6 +47,17 @@ export class Storage {
     return relativePath;
   }
 
+  async writeAtomic(relativePath: string, stream: Readable): Promise<void> {
+    const target = await this.path(relativePath, true);
+    const pending = `${target}.${randomUUID()}.partial`;
+    try {
+      await pipeline(stream, createWriteStream(pending, { flags: 'wx' }));
+      await rename(pending, target);
+    } finally {
+      await unlink(pending).catch(() => undefined);
+    }
+  }
+
   async read(relativePath: string): Promise<Readable> {
     const target = await this.path(relativePath, false);
     return createReadStream(target);

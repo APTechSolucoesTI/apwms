@@ -10,13 +10,17 @@ import {
   ChevronRight,
   ArrowUp,
   ArrowDown,
-  SlidersHorizontal,
+  Settings2,
+  ChevronDown,
+  ArrowUpDown,
   X,
   Boxes,
   Link2,
   MapPin,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { PageHeading } from '@/components/layout/page-heading';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -45,6 +49,8 @@ type Produto = {
   atualizado_em: string;
 };
 
+type EscopoCatalogo = 'operacional' | 'legado' | 'todos';
+
 type Resposta = {
   items: Produto[];
   total: number;
@@ -66,7 +72,7 @@ type ChaveColuna =
 
 const COLUNAS: { chave: ChaveColuna; titulo: string; sempre?: boolean }[] = [
   { chave: 'imagem', titulo: '', sempre: true },
-  { chave: 'codigo', titulo: 'SKU / Código' },
+  { chave: 'codigo', titulo: 'SKU / Código', sempre: true },
   { chave: 'nome', titulo: 'Descrição' },
   { chave: 'localizacao', titulo: 'Localização' },
   { chave: 'estoque', titulo: 'Estoque' },
@@ -81,6 +87,7 @@ function ProdutosPage() {
   const [busca, setBusca] = useState('');
   const [termo, setTermo] = useState('');
   const [conexao, setConexao] = useState('');
+  const [catalogo, setCatalogo] = useState<EscopoCatalogo>('operacional');
   const [situacao, setSituacao] = useState<'A' | 'I' | 'todos'>('todos');
   const [localizacaoStatus, setLocalizacaoStatus] = useState<'' | 'com' | 'sem'>('');
   const [disponibilidade, setDisponibilidade] = useState<'' | 'disponivel' | 'zerado' | 'reservado'>('');
@@ -107,6 +114,7 @@ function ProdutosPage() {
   const params = new URLSearchParams({
     page: String(pagina),
     pageSize: String(pageSize),
+    catalogo,
     situacao,
     orderBy,
     order,
@@ -120,9 +128,9 @@ function ProdutosPage() {
   if (localizacaoFiltro) params.set('localizacao', localizacaoFiltro);
 
   const { data, isPending, isFetching, isError, refetch } = useQuery({
-    queryKey: ['produtos', params.toString()],
+    queryKey: ['produtos', catalogo, params.toString()],
     queryFn: ({ signal }) => api<Resposta>(`/api/produtos?${params.toString()}`, { signal }),
-    placeholderData: (anterior) => anterior,
+    placeholderData: (anterior, consulta) => consulta?.queryKey[1] === catalogo ? anterior : undefined,
   });
 
   const sincronizar = useMutation({
@@ -153,6 +161,7 @@ function ProdutosPage() {
     setBusca('');
     setTermo('');
     setConexao('');
+    setCatalogo('operacional');
     setSituacao('todos');
     setLocalizacaoStatus('');
     setDisponibilidade('');
@@ -162,53 +171,52 @@ function ProdutosPage() {
     setPagina(1);
   }
 
-  const temFiltro =
-    termo || conexao || situacao !== 'todos' || localizacaoStatus || disponibilidade || mlb || imagem || localizacaoFiltro;
+  const filtrosAtivos = [catalogo !== 'operacional', termo, conexao, situacao !== 'todos', localizacaoStatus, disponibilidade, mlb, imagem, localizacaoFiltro]
+    .filter(Boolean).length;
+  const temFiltro = filtrosAtivos > 0;
 
   const visivel = (chave: ChaveColuna) => colunas.includes(chave);
   const totalPaginas = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Produtos</h1>
-          <p className="text-sm text-muted-foreground">
-            {data?.total ?? 0} produto(s) no catálogo
-            {data?.resumo && data.resumo.sem_localizacao > 0 && (
-              <span className="text-warning-fg"> · {data.resumo.sem_localizacao} sem bin</span>
+    <div className="mx-auto max-w-[90rem] space-y-5">
+      <PageHeading
+        title="Produtos"
+        description="Consulte o catálogo, as localizações e os saldos de estoque."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setMostrarColunas((v) => !v)}
+              aria-expanded={mostrarColunas}
+              aria-controls="colunas-catalogo"
+            >
+              <Settings2 className="size-4" aria-hidden="true" />
+              Colunas
+            </Button>
+            {usuario?.papel === 'admin' && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => sincronizar.mutate()}
+                disabled={sincronizar.isPending || !integracao?.chamadas_habilitadas}
+              >
+                <RefreshCw
+                  className={`size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {sincronizar.isPending ? 'Sincronizando…' : 'Sincronizar'}
+              </Button>
             )}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setMostrarColunas((v) => !v)}
-            aria-expanded={mostrarColunas}
-          >
-            <SlidersHorizontal className="mr-1.5 size-4" aria-hidden="true" />
-            Colunas
-          </Button>
-          {usuario?.papel === 'admin' && <Button
-            variant="outline"
-            size="sm"
-            onClick={() => sincronizar.mutate()}
-            disabled={sincronizar.isPending || !integracao?.chamadas_habilitadas}
-          >
-            <RefreshCw
-              className={`mr-1.5 size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            Sincronizar
-          </Button>}
-        </div>
-      </div>
+          </div>
+        }
+      />
 
       {/* Personalização de colunas */}
       {mostrarColunas && (
         <Card>
-          <CardContent className="p-4">
+          <CardContent id="colunas-catalogo" className="p-4">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">Colunas exibidas:</span>
               {COLUNAS.filter((c) => !c.sempre).map((coluna) => {
@@ -217,6 +225,7 @@ function ProdutosPage() {
                   <button
                     key={coluna.chave}
                     type="button"
+                    aria-pressed={ativa}
                     onClick={() =>
                       setColunas((atuais) =>
                         atuais.includes(coluna.chave)
@@ -224,9 +233,9 @@ function ProdutosPage() {
                           : [...atuais, coluna.chave],
                       )
                     }
-                    className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`min-h-11 rounded-md border px-2.5 py-1 text-xs font-medium sm:min-h-8 transition-colors ${
                       ativa
-                        ? 'border-primary bg-accent text-foreground'
+                        ? 'border-primary bg-accent text-accent-foreground'
                         : 'border-border text-muted-foreground hover:bg-muted'
                     }`}
                   >
@@ -254,118 +263,142 @@ function ProdutosPage() {
               <Input
                 value={busca}
                 onChange={(e) => setBusca(e.target.value)}
-                placeholder="Buscar por SKU, descrição, código de barras ou MLB…"
-                className="pl-9"
-                aria-label="Buscar produto"
+                placeholder="Buscar SKU, descrição ou MLB…"
+                className="pl-9 sm:h-8"
+                aria-label="Buscar produto por SKU, descrição, código de barras ou MLB"
               />
             </div>
             <Button type="submit" variant="outline" size="sm">
               Buscar
             </Button>
-            {temFiltro && (
+            {(temFiltro || busca) && (
               <Button type="button" variant="ghost" size="sm" onClick={limparFiltros}>
-                <X className="mr-1.5 size-4" aria-hidden="true" />
-                Limpar
+                <X className="size-4" aria-hidden="true" />
+                {temFiltro ? `Limpar (${filtrosAtivos})` : 'Limpar'}
               </Button>
             )}
           </form>
 
-          <div className="flex flex-wrap gap-2">
-            {(integracao?.conexoes?.length ?? 0) > 1 && (
-              <select
-                value={conexao}
-                onChange={(e) => {
-                  setConexao(e.target.value);
-                  setPagina(1);
-                }}
-                aria-label="Unidade"
-                className="h-8 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">Todas as unidades</option>
-                {integracao?.conexoes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.nome}
-                  </option>
-                ))}
-              </select>
-            )}
-
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="escopo-catalogo" className="text-xs font-medium">Catálogo</label>
             <select
-              value={situacao}
-              onChange={(e) => {
-                setSituacao(e.target.value as 'A' | 'I' | 'todos');
+              id="escopo-catalogo"
+              value={catalogo}
+              onChange={(event) => {
+                const escopo = event.target.value as EscopoCatalogo;
+                setCatalogo(escopo);
+                if (escopo === 'legado') setConexao('');
                 setPagina(1);
               }}
-              aria-label="Situação"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
             >
-              <option value="todos">Ativos e inativos</option>
-              <option value="A">Só ativos</option>
-              <option value="I">Só inativos</option>
-            </select>
-
-            <select
-              value={localizacaoStatus}
-              onChange={(e) => {
-                setLocalizacaoStatus(e.target.value as '' | 'com' | 'sem');
-                setPagina(1);
-              }}
-              aria-label="Localização"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="">Qualquer localização</option>
-              <option value="com">Com bin</option>
-              <option value="sem">Sem bin</option>
-            </select>
-
-            <select
-              value={disponibilidade}
-              onChange={(e) => {
-                setDisponibilidade(e.target.value as '' | 'disponivel' | 'zerado' | 'reservado');
-                setPagina(1);
-              }}
-              aria-label="Disponibilidade"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="">Qualquer estoque</option>
-              <option value="disponivel">Com saldo disponível</option>
-              <option value="zerado">Saldo zerado</option>
-              <option value="reservado">Totalmente reservado</option>
-            </select>
-
-            <select
-              value={mlb}
-              onChange={(e) => {
-                setMlb(e.target.value as '' | 'com' | 'sem');
-                setPagina(1);
-              }}
-              aria-label="MLBs"
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="">Com ou sem MLB</option>
-              <option value="com">Com MLB vinculado</option>
-              <option value="sem">Sem MLB</option>
-            </select>
-
-            <Input
-              value={localizacaoFiltro}
-              onChange={(e) => {
-                setLocalizacaoFiltro(e.target.value);
-                setPagina(1);
-              }}
-              placeholder="Filtrar por bin…"
-              aria-label="Filtrar por bin"
-              className="h-8 w-40 text-xs"
-            />
-            <select value={imagem} onChange={(e) => {
-              setImagem(e.target.value as '' | 'com' | 'sem');
-              setPagina(1);
-            }} aria-label="Fotografia" className="h-10 rounded-md border border-input bg-background px-2 text-xs sm:h-8">
-              <option value="">Com ou sem foto</option>
-              <option value="com">Com foto</option>
-              <option value="sem">Sem foto</option>
+              <option value="operacional">Operacional</option>
+              <option value="legado">Cópias anteriores</option>
+              <option value="todos">Todos</option>
             </select>
           </div>
+
+          <details className="group">
+            <summary className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-muted sm:min-h-8">
+              Filtros <ChevronDown className="size-4 group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="flex flex-wrap gap-2 pt-3">
+              {catalogo !== 'legado' && (integracao?.conexoes?.length ?? 0) > 1 && (
+                <select
+                  value={conexao}
+                  onChange={(e) => {
+                    setConexao(e.target.value);
+                    setPagina(1);
+                  }}
+                  aria-label="Unidade"
+                  className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
+                >
+                  <option value="">Todas as unidades</option>
+                  {integracao?.conexoes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                value={situacao}
+                onChange={(e) => {
+                  setSituacao(e.target.value as 'A' | 'I' | 'todos');
+                  setPagina(1);
+                }}
+                aria-label="Situação"
+                className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
+              >
+                <option value="todos">Ativos e inativos</option>
+                <option value="A">Só ativos</option>
+                <option value="I">Só inativos</option>
+              </select>
+
+              <select
+                value={localizacaoStatus}
+                onChange={(e) => {
+                  setLocalizacaoStatus(e.target.value as '' | 'com' | 'sem');
+                  setPagina(1);
+                }}
+                aria-label="Localização"
+                className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
+              >
+                <option value="">Qualquer localização</option>
+                <option value="com">Com bin</option>
+                <option value="sem">Sem bin</option>
+              </select>
+
+              <select
+                value={disponibilidade}
+                onChange={(e) => {
+                  setDisponibilidade(e.target.value as '' | 'disponivel' | 'zerado' | 'reservado');
+                  setPagina(1);
+                }}
+                aria-label="Disponibilidade"
+                className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
+              >
+                <option value="">Qualquer estoque</option>
+                <option value="disponivel">Com saldo disponível</option>
+                <option value="zerado">Saldo zerado</option>
+                <option value="reservado">Totalmente reservado</option>
+              </select>
+
+              <select
+                value={mlb}
+                onChange={(e) => {
+                  setMlb(e.target.value as '' | 'com' | 'sem');
+                  setPagina(1);
+                }}
+                aria-label="MLBs"
+                className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
+              >
+                <option value="">Com ou sem MLB</option>
+                <option value="com">Com MLB vinculado</option>
+                <option value="sem">Sem MLB</option>
+              </select>
+
+              <Input
+                value={localizacaoFiltro}
+                onChange={(e) => {
+                  setLocalizacaoFiltro(e.target.value);
+                  setPagina(1);
+                }}
+                placeholder="Filtrar por bin…"
+                aria-label="Filtrar por bin"
+                className="h-11 w-40 text-xs sm:h-8"
+              />
+              <select value={imagem} onChange={(e) => {
+                setImagem(e.target.value as '' | 'com' | 'sem');
+                setPagina(1);
+              }} aria-label="Fotografia" className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8">
+                <option value="">Com ou sem foto</option>
+                <option value="com">Com foto</option>
+                <option value="sem">Sem foto</option>
+              </select>
+            </div>
+          </details>
 
           {data?.resumo && (
             <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
@@ -407,8 +440,10 @@ function ProdutosPage() {
         </CardHeader>
         <CardContent>
           {isPending ? (
-            <div className="flex h-64 items-center justify-center">
-              <span className="size-8 animate-pulse rounded-full bg-muted" />
+            <div role="status" className="space-y-3">
+              <span className="sr-only">Carregando catálogo</span>
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
             </div>
           ) : isError ? (
             <div role="alert" className="space-y-2 p-4 text-sm">
@@ -418,10 +453,12 @@ function ProdutosPage() {
           ) : !data?.items.length ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
               <Package className="size-10 text-muted-foreground" aria-hidden="true" />
-              <p className="text-sm font-medium">Nenhum produto encontrado</p>
+              <p className="text-sm font-medium">
+                {catalogo === 'legado' && filtrosAtivos === 1 ? 'Nenhuma cópia anterior encontrada' : 'Nenhum produto encontrado'}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {temFiltro
-                  ? 'Ajuste os filtros ou limpe a busca para ver o catálogo completo.'
+                  ? 'Altere os filtros para consultar outros produtos.'
                   : 'Sincronize o Bling para importar o catálogo.'}
               </p>
               {temFiltro && (
@@ -431,111 +468,93 @@ function ProdutosPage() {
               )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm">
+            <div className="max-h-[calc(100dvh-16rem)] overflow-auto rounded-md border" tabIndex={0} aria-label="Tabela do catálogo com rolagem">
+              <table className="data-table min-w-[46rem]">
                 <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th className="w-12 pb-2" />
+                  <tr>
+                    <th scope="col" className="w-12"><span className="sr-only">Foto</span></th>
                     {visivel('codigo') && (
-                      <th className="pb-2">
+                      <th scope="col" className="left-0 z-20 max-sm:shadow-[1px_0_var(--border)]" aria-sort={orderBy === 'codigo' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('codigo')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           SKU / Código
-                          {orderBy === 'codigo' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'codigo'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
                     {visivel('nome') && (
-                      <th className="pb-2">
+                      <th scope="col" aria-sort={orderBy === 'nome' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('nome')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           Descrição
-                          {orderBy === 'nome' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'nome'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
                     {visivel('localizacao') && (
-                      <th className="pb-2">
+                      <th scope="col" aria-sort={orderBy === 'localizacao_wms' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('localizacao_wms')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           Localização
-                          {orderBy === 'localizacao_wms' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'localizacao_wms'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
                     {visivel('estoque') && (
-                      <th className="pb-2 text-right">
+                      <th scope="col" className="text-right" aria-sort={orderBy === 'saldo_fisico' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('saldo_fisico')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           Estoque
-                          {orderBy === 'saldo_fisico' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'saldo_fisico'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
-                    {visivel('mlb') && <th className="pb-2">MLBs</th>}
+                    {visivel('mlb') && <th scope="col">MLBs</th>}
                     {visivel('situacao') && (
-                      <th className="pb-2">
+                      <th scope="col" aria-sort={orderBy === 'situacao' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('situacao')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           Situação
-                          {orderBy === 'situacao' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'situacao'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
                     {visivel('atualizado') && (
-                      <th className="pb-2 text-right">
+                      <th scope="col" className="text-right" aria-sort={orderBy === 'atualizado_em' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
                         <button
                           type="button"
                           onClick={() => ordenarPor('atualizado_em')}
                           className="inline-flex items-center gap-1 hover:text-foreground"
                         >
                           Atualizado
-                          {orderBy === 'atualizado_em' &&
-                            (order === 'asc' ? (
-                              <ArrowUp className="size-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="size-3" aria-hidden="true" />
-                            ))}
+                          {orderBy === 'atualizado_em'
+                            ? (order === 'asc' ? <ArrowUp className="size-3" aria-hidden="true" /> : <ArrowDown className="size-3" aria-hidden="true" />)
+                            : <ArrowUpDown className="size-3" aria-hidden="true" />}
                         </button>
                       </th>
                     )}
@@ -546,9 +565,9 @@ function ProdutosPage() {
                     const fisico = Number(p.saldo_fisico ?? 0);
                     const disponivel = Number(p.saldo_virtual ?? 0);
                     return (
-                      <tr key={p.id} className="border-b border-border hover:bg-muted/40">
+                      <tr key={p.id} className="group/row">
                         <td className="py-2">
-                          <Link to="/produtos/$id" params={{ id: p.id }}>
+                          <Link to="/produtos/$id" params={{ id: p.id }} aria-label={`Ver produto ${p.codigo}`}>
                             {p.imagem_url ? (
                               <img
                                 src={p.imagem_url}
@@ -564,7 +583,7 @@ function ProdutosPage() {
                           </Link>
                         </td>
                         {visivel('codigo') && (
-                          <td className="py-2">
+                          <td className="sticky left-0 bg-card py-2 group-hover/row:bg-muted max-sm:shadow-[1px_0_var(--border)]">
                             <Link
                               to="/produtos/$id"
                               params={{ id: p.id }}
@@ -584,7 +603,7 @@ function ProdutosPage() {
                             <Link
                               to="/produtos/$id"
                               params={{ id: p.id }}
-                              className="line-clamp-2 hover:underline"
+                              className="line-clamp-2 hover:underline" title={p.nome.trim()}
                             >
                               {p.nome.trim()}
                             </Link>
@@ -641,7 +660,7 @@ function ProdutosPage() {
                         )}
                         {visivel('situacao') && (
                           <td className="py-2">
-                            <Badge variant={p.situacao === 'A' ? 'success' : 'danger'}>
+                            <Badge variant={p.situacao === 'A' ? 'success' : 'neutral'}>
                               {p.situacao === 'A' ? 'Ativo' : 'Inativo'}
                             </Badge>
                           </td>
@@ -663,7 +682,7 @@ function ProdutosPage() {
 
       {/* Paginação */}
       {data && data.total > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Paginação do catálogo" className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>
               {(data.page - 1) * data.pageSize + 1}–
@@ -676,9 +695,9 @@ function ProdutosPage() {
                 setPagina(1);
               }}
               aria-label="Itens por página"
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+              className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
             >
-              {[25, 50, 100, 200].map((n) => (
+              {[10, 20, 30, 50, 100].map((n) => (
                 <option key={n} value={n}>
                   {n} por página
                 </option>
@@ -696,7 +715,7 @@ function ProdutosPage() {
               Anterior
             </Button>
             <span className="text-xs text-muted-foreground">
-              {pagina} de {totalPaginas}
+              Página {pagina} de {totalPaginas}
             </span>
             <Button
               variant="outline"
@@ -708,7 +727,7 @@ function ProdutosPage() {
               <ChevronRight className="size-4" aria-hidden="true" />
             </Button>
           </div>
-        </div>
+        </nav>
       )}
     </div>
   );

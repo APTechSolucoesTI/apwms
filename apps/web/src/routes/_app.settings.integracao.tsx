@@ -467,8 +467,7 @@ function IntegracaoPage() {
                   </ul>
                 ) : (
                   <p className="text-xs text-muted-foreground">
-                    Nenhum webhook configurado. Sem ele, as mudanças do Bling só chegam na
-                    sincronização periódica.
+                    Configure um webhook para receber alterações do Bling conforme elas acontecem.
                   </p>
                 )}
               </div>

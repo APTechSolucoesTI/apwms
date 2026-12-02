@@ -16,10 +16,18 @@ A operação inicial é a preparação de remessas Full. O fluxograma S4-F1 esta
 ## Contratos externos confirmados
 
 - Bling V3 usa a base https://api.bling.com.br/Api/v3. A carga consulta `GET /produtos` e `GET /produtos/{idProduto}`. A reconciliação usa `dataAlteracaoInicial` e `dataAlteracaoFinal`. Estruturas, saldos, depósitos e canais têm recursos próprios. O detalhe de anúncio precisa de `tipoIntegracao` e `idLoja`. [Referência oficial do Bling](https://developer.bling.com.br/referencia)
-- O Bling publica o limite por conta de 3 requisições por segundo e 120 mil por dia. O WMS mantém até 2/s quando habilitado, e um teto próprio configurável via `BLING_ORCAMENTO_DIARIO`, para compartilhar a conta com os demais sistemas. O orçamento interno usa UTC. O consumo de outras aplicações da mesma conta, inclusive o APBling, não está visível no Redis do WMS. O padrão é manter todas as chamadas pausadas, com `BLING_REQUESTS_ENABLED=false`. Para a retomada, alinhe primeiro a cota com o APBling e mantenha controles de alerta de 429 ativos. [Limites do Bling](https://developer.bling.com.br/limites)
+- O Bling publica o limite por conta de 3 requisições por segundo e 120 mil por dia. O WMS compartilha no Redis uma reserva a cada 350 ms por conta e respeita o `Retry-After` em respostas `429`. A rotina padrão é carga inicial, webhooks e consultas pontuais. [Limites do Bling](https://developer.bling.com.br/limites)
 - Configure os tópicos de produto e estoque para cada aplicativo Bling. Use o endpoint do WMS `/api/webhooks/bling` e a configuração ativa da respectiva conexão. O recebimento exige a assinatura do Bling e retorna 202 depois do encaminhamento. [Webhooks do Bling](https://developer.bling.com.br/webhooks)
 - No Mercado Livre, `fbm_stock_operations` indica operações de estoque, incluindo recepção. A aplicação registra a notificação em `/api/webhooks/ml` para a conta configurada. A notificação não confirma planejamento de remessa, coleta ou ajuste local. [Notificações](https://developers.mercadolivre.com.br/produto-receba-notificacoes) · [Envios Full](https://developers.mercadolivre.com.br/envios-fulfillment)
 - O Seller Center é a origem documentada do planejamento, das etiquetas de preparação e do agendamento. A API fiscal do Mercado Livre documenta notas emitidas pelo próprio emissor, com tipo fiscal inbound quando disponível para o seller. [Notas fiscais](https://developers.mercadolivre.com.br/pt_br/obtendo-nota-fiscal) · [Tipos fiscais do Full](https://developers.mercadolivre.com.br/pt_br/tabela-de-processos-fulfillment)
+
+## Arquitetura e liberação gradual
+
+O Nginx serve a aplicação web e encaminha API e Socket.IO para o Fastify. O PostgreSQL mantém catálogo, endereçamento, histórico e progresso operacional. O Redis coordena filas BullMQ, deduplicação, cadência de chamadas e notificações. O worker copia fotos raster da CDN autorizada para o volume compartilhado com a API. No Docker Compose, o processo de migrations termina antes de a API e o worker iniciarem.
+
+O controle de tráfego do APBling está no PostgreSQL da própria aplicação e reserva intervalos de 400 ms por empresa. O WMS reserva as suas requisições no próprio Redis. A operação da Nadel reserva das 18h às 19h para a sincronização do APBling. Faça cargas completas do WMS fora dessa faixa. Ative a reconciliação periódica somente quando houver necessidade operacional.
+
+As novidades de interface devem usar os tokens e componentes da suíte, manter foco e navegação por teclado, e validar a experiência separadamente em desktop, tablet e coletor. Medir progresso sobre o conjunto completo da operação; usar o recorte de remessas recentes para a lista recente.
 
 ## Limite da integração automática do Full
 

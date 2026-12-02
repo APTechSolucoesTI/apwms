@@ -41,6 +41,7 @@ type SelecaoProdutosBling = {
   dataAlteracaoInicial?: string;
   dataAlteracaoFinal?: string;
   cargaDesde?: Date;
+  enfileirarFotos?: (produtoId: string) => Promise<unknown>;
 };
 
 type BlingCatalogo = Pick<BlingClient, 'data'>;
@@ -198,6 +199,7 @@ async function gravarProduto(
   integracaoId: string,
   detalhe: BlingProduto,
   resumo?: BlingProduto,
+  enfileirarFotos?: SelecaoProdutosBling['enfileirarFotos'],
 ): Promise<void> {
   const imagemCapa = detalhe.imagemURL ?? resumo?.imagemURL;
   const imagens = imagensDoProduto({ ...detalhe, imagemURL: imagemCapa });
@@ -207,7 +209,7 @@ async function gravarProduto(
   const precoCusto = detalhe.fornecedor?.precoCusto ?? detalhe.precoCusto ?? resumo?.precoCusto;
   const localizacao = estoque?.localizacao?.trim();
 
-  await ctx.db.transaction().execute(async (trx) => {
+  const produtoId = await ctx.db.transaction().execute(async (trx) => {
     const principal = imagens[0]?.url ?? null;
     const produto = await trx
       .insertInto('produtos')
@@ -250,9 +252,12 @@ async function gravarProduto(
           ncm: eb.ref('excluded.ncm'),
           categoria_id: eb.ref('excluded.categoria_id'),
           imagem_url:
-            galeriaInformada || principal
+            galeriaInformada && !principal
               ? eb.ref('excluded.imagem_url')
-              : eb.ref('produtos.imagem_url'),
+              : principal
+                ? sql<string | null>`case when ${eb.ref('produtos.imagem_url')} like '/api/storage/produtos/%'
+                    then ${eb.ref('produtos.imagem_url')} else ${eb.ref('excluded.imagem_url')} end`
+                : eb.ref('produtos.imagem_url'),
           descricao_curta: eb.ref('excluded.descricao_curta'),
           descricao_complementar: eb.ref('excluded.descricao_complementar'),
           estoque_minimo:
@@ -281,7 +286,9 @@ async function gravarProduto(
         .execute();
       await gravarLocalizacaoInicial(trx, empresaId, integracaoId, produto, localizacao);
     }
+    return produto.id;
   });
+  if (imagens.length) await enfileirarFotos?.(produtoId);
 }
 
 async function obterDetalhe(client: BlingCatalogo, id: number): Promise<BlingProduto> {
@@ -318,7 +325,7 @@ export async function syncProdutos(
 ): Promise<BlingProduto[]> {
   if (selecao.produtoBlingId !== undefined) {
     const detalhe = await obterDetalhe(client, selecao.produtoBlingId);
-    await gravarProduto(ctx, empresaId, integracaoId, detalhe);
+    await gravarProduto(ctx, empresaId, integracaoId, detalhe, undefined, selecao.enfileirarFotos);
     contadores.produtos += 1;
     return [detalhe];
   }
@@ -341,7 +348,7 @@ export async function syncProdutos(
     const visitadosAntesDaPagina = idsVisitados.size;
     const concluidos = selecao.cargaDesde && resumos.length
       ? await ctx.db.selectFrom('produtos')
-        .select(['id_bling', 'nome', 'tipo', 'situacao', 'formato'])
+        .select(['id', 'id_bling', 'nome', 'tipo', 'situacao', 'formato'])
         .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
         .where('id_bling', 'in', resumos.map(({ id }) => id))
         .where('sincronizado_catalogo_em', '>=', selecao.cargaDesde).execute()
@@ -352,13 +359,14 @@ export async function syncProdutos(
       idsVisitados.add(resumo.id);
       const persistido = porId.get(resumo.id);
       if (persistido) {
+        await selecao.enfileirarFotos?.(persistido.id);
         produtos.push({ ...persistido, id: resumo.id });
         contadores.produtos += 1;
         continue;
       }
       try {
         const detalhe = await obterDetalhe(client, resumo.id);
-        await gravarProduto(ctx, empresaId, integracaoId, detalhe, resumo);
+        await gravarProduto(ctx, empresaId, integracaoId, detalhe, resumo, selecao.enfileirarFotos);
         produtos.push(detalhe);
         contadores.produtos += 1;
       } catch (error) {

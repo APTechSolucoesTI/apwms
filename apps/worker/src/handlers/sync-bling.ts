@@ -3,6 +3,7 @@ import { BlingRateLimiter, BlingThrottleError, blingRateScope, sql } from '@wms/
 import { UnrecoverableError } from 'bullmq';
 import { BlingClient, isBlingApiError, readBlingAuth } from '../integrations/bling-client.js';
 import { syncEstruturas, syncProdutos, type BlingProduto } from './sync-bling-produtos.js';
+import { criarJobFotosBling } from './cache-imagens-bling.js';
 
 type BlingSaldo = {
   produto: { id: number; codigo?: string };
@@ -118,6 +119,7 @@ export async function handleSyncBling(
   }
   let atualizacaoDesde: Date | undefined;
   if (modo === 'incremental') {
+    if (ctx.env.WORKER_SYNC_EVERY_SECONDS === 0) return { ignorado: 'reconciliacao_periodica_desativada' };
     if (!integracaoId) return { ignorado: 'conexao_ausente' };
     const ultimaSync = await ctx.db.selectFrom('sincronizacao_log')
       .select(['iniciado_em', 'detalhes'])
@@ -178,8 +180,7 @@ export async function handleSyncBling(
       auth,
       auth.clientSecret,
       ctx.env.CREDENTIALS_ENCRYPTION_KEY,
-      new BlingRateLimiter(ctx.redis, blingRateScope(auth.accountId, origemId), ctx.env.BLING_ORCAMENTO_DIARIO),
-      ctx.env.BLING_ORCAMENTO_DIARIO,
+      new BlingRateLimiter(ctx.redis, blingRateScope(auth.accountId, origemId)),
     );
 
     if (modo === 'completo') await syncDepositos(ctx, client, empresaId, contadores, registrarErro, origemId);
@@ -198,6 +199,7 @@ export async function handleSyncBling(
         dataAlteracaoInicial: atualizacaoDesde && dataBling(atualizacaoDesde),
         dataAlteracaoFinal: atualizacaoDesde && dataBling(agora),
         cargaDesde,
+        enfileirarFotos: (produtoId) => criarJobFotosBling(ctx, { empresaId, integracaoId: origemId, produtoId }),
       },
     ).catch(async (error: unknown) => {
       if (modo !== 'produto' || !job.data?.verificarExclusao || !produtoBlingId
@@ -229,7 +231,6 @@ export async function handleSyncBling(
         saldos_atualizados: contadores.saldos,
         anuncios_mlb: contadores.anuncios,
         requisicoes_bling: client.requisicoesUsadas,
-        limite_requisicoes: client.limiteDiario,
         amostras_erro: contadores.amostrasErro,
         duracao_ms: Date.now() - inicio,
       },
@@ -262,7 +263,7 @@ export async function handleSyncBling(
       },
     });
     ctx.log.error({ empresaId, error: mensagem }, 'Sync Bling falhou');
-    if (modo === 'completo' || (error instanceof BlingThrottleError && error.kind === 'budget')) {
+    if (modo === 'completo' || (error instanceof BlingThrottleError && error.kind === 'daily')) {
       throw new UnrecoverableError(mensagem);
     }
     if (isBlingApiError(error) && error.statusCode >= 400 && error.statusCode < 500

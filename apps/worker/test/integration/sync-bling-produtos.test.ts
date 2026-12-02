@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { createDb, migrate, sql } from '@wms/db';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDb, migrate, sql, Storage } from '@wms/db';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WorkerContext } from '../../src/context.js';
+import { handleCacheImagensBling } from '../../src/handlers/cache-imagens-bling.js';
 import { syncEstruturas, syncProdutos } from '../../src/handlers/sync-bling-produtos.js';
 import {
   BlingApiError,
@@ -222,6 +226,36 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     indisponivel = false;
     expect((await executar()).map(({ id }) => id)).toEqual([detalhe.id, outro.id]);
     expect(tentativasPrimeiro).toBe(1);
+  });
+
+  it('substitui o link da capa por uma foto armazenada pelo WMS', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const principal = 'https://orgbling.s3.amazonaws.com/figura.png?assinatura=teste';
+    const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0);
+    await syncProdutos(ctx, cliente(() => ({
+      ...detalhe, imagemURL: principal, midia: undefined,
+    })), empresaId, { produtos: 0, kits: 0, componentes: 0 }, () => undefined, integracaoId, {
+      produtoBlingId: detalhe.id,
+    });
+    const antes = await banco.selectFrom('produtos').select(['id', 'imagem_url'])
+      .where('integracao_id', '=', integracaoId).executeTakeFirstOrThrow();
+    expect(antes.imagem_url).toBe(principal);
+    const root = await mkdtemp(join(tmpdir(), 'apwms-fotos-'));
+    const storage = new Storage(root);
+    vi.stubGlobal('fetch', async () => new Response(png));
+    try {
+      await expect(handleCacheImagensBling({
+        db: banco, storage, io: { to: () => ({ emit: vi.fn() }) },
+      } as unknown as WorkerContext, { data: { empresaId, integracaoId, produtoId: antes.id } }))
+        .resolves.toMatchObject({ armazenadas: 1, indisponiveis: 0 });
+      const { imagem_url } = await banco.selectFrom('produtos').select('imagem_url')
+        .where('id', '=', antes.id).executeTakeFirstOrThrow();
+      expect(imagem_url).toMatch(/^\/api\/storage\/produtos\/.+\.png$/);
+      expect(await storage.exists(imagem_url!.replace('/api/storage/', ''))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(root, { recursive: true });
+    }
   });
 
   it('registra a referência inicial do Bling em um produto previamente posicionado pelo WMS', async () => {

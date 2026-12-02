@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ApiError, api } from '@/lib/api';
+import { BrandMark } from '@/components/layout/brand-mark';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -39,14 +40,15 @@ function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md shadow-card">
-        <CardHeader>
-          <h1 className="text-2xl font-semibold tracking-tight">WMS Nadel</h1>
-          <CardDescription>Separação e envio Full — Mercado Livre</CardDescription>
+    <main className="flex min-h-dvh items-center justify-center bg-background p-4">
+      <Card className="w-full max-w-sm shadow-card">
+        <CardHeader className="gap-2 p-6">
+          <BrandMark className="mb-2 size-11" />
+          <h1 className="text-3xl font-bold tracking-tight">WMS Nadel</h1>
+          <CardDescription>Entre para acessar o estoque e as remessas Full.</CardDescription>
         </CardHeader>
         <form noValidate onSubmit={form.handleSubmit(onSubmit)}>
-          <CardContent className="space-y-3">
+          <CardContent className="space-y-4 px-6">
             <div className="space-y-1">
               <Label htmlFor="email">E-mail</Label>
               <Input id="email" type="email" autoComplete="username" required {...form.register('email')}
@@ -61,7 +63,7 @@ function LoginPage() {
             </div>
             {errors.root && <p className="text-sm text-danger-fg" role="alert">{errors.root.message}</p>}
           </CardContent>
-          <CardFooter>
+          <CardFooter className="px-6 pb-6">
             <Button type="submit" className="min-h-11 w-full" disabled={isSubmitting}>
               {isSubmitting ? 'Entrando…' : 'Entrar'}
             </Button>

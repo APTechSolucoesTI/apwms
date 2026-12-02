@@ -3,7 +3,8 @@ import { setTimeout } from 'node:timers/promises';
 import type { Redis } from 'ioredis';
 
 const DAY_MS = 86_400_000;
-const INTERVAL_MS = 500;
+// Em qualquer janela de um segundo cabem no máximo três reservas.
+const INTERVAL_MS = 350;
 
 const reserve = `
 local now_parts = redis.call('TIME')
@@ -13,7 +14,6 @@ local values = redis.call('HMGET', KEYS[1], 'day', 'used', 'next', 'paused')
 local used = tonumber(values[1]) == day and tonumber(values[2]) or 0
 local pause = tonumber(values[4]) or 0
 if pause > now then return { 2, pause - now } end
-if used >= tonumber(ARGV[1]) then return { 3, (day + 1) * ${DAY_MS} - now } end
 local next = tonumber(values[3]) or 0
 if next > now then return { 1, next - now } end
 redis.call('HSET', KEYS[1], 'day', day, 'used', used + 1, 'next', now + ${INTERVAL_MS})
@@ -31,9 +31,9 @@ return until_at
 `;
 
 export class BlingThrottleError extends Error {
-  constructor(readonly kind: 'budget' | 'provider', readonly retryAfterMs: number) {
-    super(kind === 'budget'
-      ? 'Orçamento diário de requisições ao Bling esgotado.'
+  constructor(readonly kind: 'daily' | 'provider', readonly retryAfterMs: number) {
+    super(kind === 'daily'
+      ? 'O Bling informou que o limite diário foi atingido.'
       : 'O Bling limitou as requisições desta conta temporariamente.');
     this.name = 'BlingThrottleError';
   }
@@ -60,13 +60,13 @@ export async function recordBlingThrottle(response: Response, limiter: BlingRate
   const fallback = daily ? DAY_MS - (Date.now() % DAY_MS) : 10_000;
   const wait = Math.max(1000, parseBlingRetryAfter(response.headers.get('retry-after')) ?? fallback);
   await limiter.pause(wait);
-  return new BlingThrottleError(daily ? 'budget' : 'provider', wait);
+  return new BlingThrottleError(daily ? 'daily' : 'provider', wait);
 }
 
 export class BlingRateLimiter {
   private readonly key: string;
 
-  constructor(private readonly redis: Redis, identifier: string, private readonly budget: number) {
+  constructor(private readonly redis: Redis, identifier: string) {
     const digest = createHash('sha256').update(identifier).digest('hex');
     this.key = `wms:bling:limits:${digest}`;
   }
@@ -74,11 +74,9 @@ export class BlingRateLimiter {
   async take(): Promise<number> {
     for (;;) {
       // A janela e o relógio são compartilhados com os demais processos.
-      const [status, value] = await this.redis.eval(reserve, 1, this.key, this.budget) as [number, number];
+      const [status, value] = await this.redis.eval(reserve, 1, this.key) as [number, number];
       if (status === 0) return value;
-      if (status === 2 || status === 3) {
-        throw new BlingThrottleError(status === 2 ? 'provider' : 'budget', value);
-      }
+      if (status === 2) throw new BlingThrottleError('provider', value);
       await setTimeout(value);
     }
   }

@@ -171,7 +171,6 @@ export class BlingClient {
     private readonly clientSecret: string,
     private readonly encryptionKey: string,
     private readonly limiter: BlingRateLimiter,
-    private readonly orcamentoDiario: number,
   ) {
     this.accessToken = auth.accessToken;
   }
@@ -179,10 +178,6 @@ export class BlingClient {
   /** Quantas requisições esta integração já fez hoje. */
   get requisicoesUsadas(): number {
     return this.used;
-  }
-
-  get limiteDiario(): number {
-    return this.orcamentoDiario;
   }
 
   async request<T = unknown>(path: string, options: BlingRequestOptions = {}): Promise<T> {

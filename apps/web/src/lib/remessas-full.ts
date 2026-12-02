@@ -1,0 +1,23 @@
+import { queryOptions } from '@tanstack/react-query';
+import { api } from './api';
+
+type RemessaFull = {
+  id: string;
+  id_remessa_ml: string;
+  status_wms: string;
+  qtd_itens: number | null;
+  qtd_itens_confirmados: number | null;
+  criado_em: string;
+};
+
+type PaginaRemessas = { items: RemessaFull[]; total: number; page: number; pageSize: number };
+
+export function remessasFullQuery(page: number, pageSize: number, search = '') {
+  const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+  if (search) params.set('search', search);
+
+  return queryOptions({
+    queryKey: ['remessas-full', { page, pageSize, search }],
+    queryFn: ({ signal }) => api<PaginaRemessas>(`/api/remessas-full?${params}`, { signal }),
+  });
+}

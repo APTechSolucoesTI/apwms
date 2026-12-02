@@ -19,14 +19,8 @@ export const envSchema = z.object({
   LOG_LEVEL: z.string().default('info'),
   STORAGE_DIR: z.string().default('./.data/storage').transform(resolveWorkspacePath),
   BLING_REQUESTS_ENABLED: z.stringbool().default(false),
-  /** Intervalo da reconciliação incremental de produtos. */
-  WORKER_SYNC_EVERY_SECONDS: z.coerce.number().int().positive().default(3600),
-  /**
-   * Orçamento diário de requisições ao Bling, por conta. O cliente da Nadel
-   * usa a mesma API em outros sistemas: este teto impede que uma sincronização
-   * pesada consuma o limite do dia e derrube as outras integrações.
-   */
-  BLING_ORCAMENTO_DIARIO: z.coerce.number().int().min(1).max(120_000).default(1000),
+  /** Intervalo opcional da reconciliação incremental. Zero usa webhooks e consultas pontuais. */
+  WORKER_SYNC_EVERY_SECONDS: z.coerce.number().int().nonnegative().default(0),
 });
 
 export type WorkerEnv = z.infer<typeof envSchema>;

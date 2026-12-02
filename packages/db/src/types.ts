@@ -285,6 +285,7 @@ export interface ProdutoImagens {
   produto_id: Required<string>;
   integracao_id: Nullable<string>;
   url: Required<string>;
+  url_armazenada: Nullable<string>;
   url_miniatura: Nullable<string>;
   ordem: WithDefault<number>;
   tipo: WithDefault<string>;

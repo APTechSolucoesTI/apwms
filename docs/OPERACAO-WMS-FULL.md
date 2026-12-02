@@ -22,13 +22,15 @@ As remessas já registradas permanecem disponíveis. As etiquetas oficiais de pr
 - Em **Estoque físico → BINS**, associe o BIN ao local, informe seu código, ordem de coleta e o identificador da etiqueta existente. O botão de impressão gera o QR Code desse identificador ou do código do BIN.
 - Em **Produtos → Estoque e localização**, selecione um BIN já cadastrado. Use **Vincular BIN** em uma posição legada para preservar o endereço e seus dados.
 - O detalhe do produto mostra a primeira referência importada do Bling separadamente das posições do WMS. Confirme o saldo físico no WMS antes de usar uma quantidade legada como disponibilidade por BIN.
+- A carga do catálogo grava as fotos da CDN do Bling no volume do WMS. Assim que a cópia é gravada, o produto e a galeria passam a usar o arquivo local. Se uma foto estiver indisponível no Bling, uma consulta pontual ao produto pode obter uma referência atualizada.
+- Em **Produtos**, o catálogo Operacional oculta as cópias anteriores com par exato por empresa, ID Bling e SKU. Use o filtro **Cópias anteriores** para consultar os registros preservados.
 - Os saldos físico e virtual informados pelo Bling são exibidos separadamente. O saldo virtual representa o disponível após reservas no Bling.
 
-## Bling e proteção do APBling
+## Sincronização do Bling
 
-Mantenha `BLING_REQUESTS_ENABLED=false` enquanto a capacidade da conta compartilhada estiver em validação. Essa configuração pausa a fila e desativa as chamadas ao Bling. A consulta ao catálogo local e o registro de webhooks autenticados continuam disponíveis.
+Com a conexão configurada, habilite `BLING_REQUESTS_ENABLED=true`. O intervalo padrão `WORKER_SYNC_EVERY_SECONDS=0` mantém o catálogo atualizado via webhook e permite consultas pontuais. Use **Sincronizar** uma vez para carregar o catálogo de uma conexão já cadastrada. A carga guarda o progresso para retomar se for interrompida.
 
-Quando houver uma cota acordada para o WMS, configure o orçamento diário com `BLING_ORCAMENTO_DIARIO`. API e workers compartilham no Redis o limite do WMS por conta Bling. O orçamento padrão é de 1.000 chamadas por dia. A carga iniciada manualmente preserva o progresso para retomada, e a rotina periódica consulta as alterações desde a última carga concluída.
+API e workers compartilham no Redis a cadência de até três requisições em um segundo por conta. Um `429` pausa as chamadas e respeita o `Retry-After` quando enviado. Na Nadel, faça cargas completas fora da janela de sincronização do APBling, das 18h às 19h. [Limites do Bling](https://developer.bling.com.br/limites)
 
 ### OAuth e webhooks
 
@@ -41,4 +43,4 @@ A conexão precisa estar associada à identidade de uma conta Bling para compart
 
 ## Validação e publicação
 
-Use PostgreSQL e Redis isolados para testar assinatura, repetição de eventos, retomada, saldos e concorrência. Antes de habilitar chamadas ao Bling, valide o orçamento compartilhado com o APBling. Antes de publicar o fluxo completo, confirme a entrada automática de uma remessa e valide a leitura no coletor físico. Consulte a configuração do Dokploy no [README](../README.md).
+Use PostgreSQL e Redis isolados para testar assinatura, repetição de eventos, retomada, saldos e concorrência. Antes de publicar o fluxo completo, confirme a entrada automática de uma remessa e valide a leitura no coletor físico. Consulte a configuração do Dokploy no [README](../README.md).

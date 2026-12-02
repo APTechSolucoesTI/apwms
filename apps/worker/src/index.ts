@@ -13,6 +13,7 @@ import { handleWebhookMl } from './handlers/webhook-ml.js';
 import { handleImprimirEtiquetas } from './handlers/imprimir-etiquetas.js';
 import { handleSeparacao } from './handlers/separacao.js';
 import { handleBaixaEstoque } from './handlers/baixa-estoque.js';
+import { handleCacheImagensBling } from './handlers/cache-imagens-bling.js';
 
 const env = readEnv();
 const log = pino({
@@ -30,7 +31,10 @@ const io = new Emitter(redis, { key: socketRedisKey(env.REDIS_URL) });
 const ctx: WorkerContext = { db, redis, queues: queues.queues, io, env, log, storage };
 const filaBling = ctx.queues['wms-sync-bling'];
 await filaBling.setGlobalConcurrency(1);
-if (env.BLING_REQUESTS_ENABLED) await filaBling.resume();
+if (env.BLING_REQUESTS_ENABLED) {
+  await agendarSincronizacaoPeriodica();
+  await filaBling.resume();
+}
 else await filaBling.pause();
 
 const handlers: Record<string, (c: WorkerContext, job: any) => Promise<unknown>> = {
@@ -38,6 +42,7 @@ const handlers: Record<string, (c: WorkerContext, job: any) => Promise<unknown>>
   'wms-sync-ml': handleSyncMl,
   'wms-webhook-bling': handleWebhookBling,
   'wms-webhook-ml': handleWebhookMl,
+  'wms-cache-imagens-bling': handleCacheImagensBling,
   'wms-imprimir-etiquetas': handleImprimirEtiquetas,
   'wms-separacao': handleSeparacao,
   'baixa-estoque': handleBaixaEstoque,
@@ -68,9 +73,9 @@ const workers = QUEUE_NAMES.map(
         // O prefixo precisa ser idêntico ao da API (createQueues), senão o worker
         // consome filas diferentes das que a API publica e os jobs ficam parados.
         prefix: 'wms',
-        // Uma sincronização por vez: duas syncs do mesmo token somariam o
-        // ritmo e estourariam o limite de 3 req/s do Bling.
-        concurrency: 1,
+        // A cota por conta é compartilhada no Redis. A fila também serializa
+        // alterações de catálogo para evitar concorrência entre cargas.
+        concurrency: name === 'wms-cache-imagens-bling' ? 6 : 1,
         settings: {
           backoffStrategy: (tentativas, tipo, erro) => {
             if (tipo !== 'bling') return -1;
@@ -86,18 +91,12 @@ const workers = QUEUE_NAMES.map(
 log.info(`Worker WMS iniciado. Filas: ${QUEUE_NAMES.join(', ')}`);
 
 /**
- * Sincronização periódica do catálogo.
- *
- * O webhook do Bling é o caminho principal (evento chega e o WMS atualiza na
- * hora), mas ele depende de o webhook estar cadastrado no painel do Bling e
- * pode falhar silenciosamente. Esta rotina é a rede de segurança: garante que
- * o catálogo fique consistente mesmo sem webhook.
- *
- * Agenda uma sincronização por CONEXÃO (não por empresa): a Nadel tem três
- * unidades no Bling e cada uma tem o seu catálogo.
+ * Reconciliação opcional por conexão. Com intervalo zero, remove agendas
+ * antigas e mantém a atualização por webhook.
  */
 async function agendarSincronizacaoPeriodica() {
-  const conexoes = await db
+  const every = env.WORKER_SYNC_EVERY_SECONDS * 1000;
+  const conexoes = every === 0 ? [] : await db
     .selectFrom('integracao_bling')
     .select(['id', 'empresa_id'])
     .where('encrypted_access_token', 'is not', null)
@@ -110,7 +109,6 @@ async function agendarSincronizacaoPeriodica() {
       await fila.removeJobScheduler(key);
     }
   }
-  const every = env.WORKER_SYNC_EVERY_SECONDS * 1000;
   for (const conexao of conexoes) {
     const key = `bling-incremental-${conexao.id}`;
     const existente = await fila.getJobScheduler(key);
@@ -129,13 +127,14 @@ async function atualizarAgendas() {
   );
 }
 
-if (env.BLING_REQUESTS_ENABLED) {
-  await atualizarAgendas();
+if (env.BLING_REQUESTS_ENABLED && env.WORKER_SYNC_EVERY_SECONDS > 0) {
   setInterval(() => {
     void atualizarAgendas();
   }, Math.min(env.WORKER_SYNC_EVERY_SECONDS, 300) * 1000).unref();
-} else {
+} else if (!env.BLING_REQUESTS_ENABLED) {
   log.info('Chamadas ao Bling pausadas pela configuração do WMS.');
+} else {
+  log.info('Bling ativo por webhook e consultas pontuais.');
 }
 
 const shutdown = async () => {

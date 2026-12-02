@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Pencil, Plus, Printer } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
+import { PageHeading } from '@/components/layout/page-heading';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -130,18 +132,17 @@ function EstoquePage() {
   const mudaAba = (proxima: typeof tab) => { salvar.reset(); setEdicao(null); setTab(proxima); };
   const abreEdicao = (proxima: Edicao) => { salvar.reset(); setEdicao(proxima); };
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Estoque físico</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Endereços de armazenagem e etiquetas dos BINS.</p>
-        </div>
-        {podeEditar && <Button className="min-h-11" onClick={() => abreEdicao({ tipo: tabBins ? 'bin' : 'local' })}>
-          <Plus className="size-4" aria-hidden="true" /> {tabBins ? 'Novo BIN' : 'Novo local'}
-        </Button>}
-      </header>
-
-      <nav aria-label="Cadastros do estoque" className="flex gap-2 border-b border-border pb-2">
+    <div className="mx-auto max-w-[90rem] space-y-5">
+      <PageHeading
+        title="Estoque físico"
+        description="Gerencie os endereços de armazenagem e as etiquetas dos BINS."
+        actions={podeEditar && (
+          <Button onClick={() => abreEdicao({ tipo: tabBins ? 'bin' : 'local' })}>
+            <Plus className="size-4" aria-hidden="true" /> {tabBins ? 'Novo BIN' : 'Novo local'}
+          </Button>
+        )}
+      />
+      <nav aria-label="Cadastros do estoque" className="flex flex-wrap gap-2 border-b border-border pb-2">
         <Button variant={tabBins ? 'secondary' : 'ghost'} className="min-h-11" aria-pressed={tabBins} onClick={() => mudaAba('bins')}>BINS</Button>
         <Button variant={!tabBins ? 'secondary' : 'ghost'} className="min-h-11" aria-pressed={!tabBins} onClick={() => mudaAba('locais')}>Locais de estoque</Button>
       </nav>
@@ -181,15 +182,31 @@ function EstoquePage() {
       </Card>}
 
       {tabBins ? <section className="space-y-3" aria-label="Listagem de BINS">
-        <form onSubmit={buscar} className="flex flex-wrap items-end gap-2">
-          <div className="space-y-2 min-w-0 max-sm:w-full"><Label htmlFor="filtro-bin">Código, nome ou etiqueta</Label><Input id="filtro-bin" value={busca} onChange={(e) => setBusca(e.target.value)} className="min-h-11 sm:w-60" /></div>
-          <div className="space-y-2"><Label htmlFor="filtro-local">Local</Label><select id="filtro-local" className={selectClass} value={local} onChange={(e) => { setLocal(e.target.value); setPage(1); }}>
-            <option value="">Todos os locais</option>{itensLocais.map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}
-          </select></div>
-          <div className="space-y-2"><Label htmlFor="filtro-ativo">Situação</Label><select id="filtro-ativo" className={selectClass} value={ativo} onChange={(e) => { setAtivo(e.target.value); setPage(1); }}>
-            <option value="todos">Todas</option><option value="true">Ativos</option><option value="false">Inativos</option>
-          </select></div>
-          <Button type="submit" variant="outline" className="min-h-11">Buscar</Button>
+        <form onSubmit={buscar} className="grid gap-3 rounded-lg border bg-card p-4 shadow-card md:grid-cols-2">
+          <div className="flex min-w-0 items-end gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label htmlFor="filtro-bin">Código, nome ou etiqueta</Label>
+              <Input id="filtro-bin" value={busca} onChange={(e) => setBusca(e.target.value)} className="min-h-11" />
+            </div>
+            <Button type="submit" variant="outline" className="min-h-11">Buscar</Button>
+          </div>
+          <div className="grid min-w-0 grid-cols-2 gap-2">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="filtro-local">Local</Label>
+              <select id="filtro-local" className={selectClass} value={local} onChange={(e) => { setLocal(e.target.value); setPage(1); }}>
+                <option value="">Todos os locais</option>
+                {itensLocais.map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}
+              </select>
+            </div>
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="filtro-ativo">Situação</Label>
+              <select id="filtro-ativo" className={selectClass} value={ativo} onChange={(e) => { setAtivo(e.target.value); setPage(1); }}>
+                <option value="todos">Todas</option>
+                <option value="true">Ativos</option>
+                <option value="false">Inativos</option>
+              </select>
+            </div>
+          </div>
         </form>
         {bins.isPending && <p role="status">Carregando BINS…</p>}
         {bins.isError && <p role="alert">Não foi possível carregar os BINS. <button type="button" className="underline" onClick={() => void bins.refetch()}>Tentar novamente</button></p>}
@@ -202,14 +219,14 @@ function EstoquePage() {
               <Button size="icon" variant="outline" aria-label="Próxima página" disabled={page >= paginas || bins.isFetching} onClick={() => setPage(page + 1)}><ChevronRight className="size-4" /></Button>
             </div>
           </nav>
-          {bins.data.bins.length ? <ul className="divide-y rounded-lg border border-border bg-card">
-            {bins.data.bins.map((bin) => <li key={bin.id} className="flex flex-wrap items-center gap-3 p-3">
+          {bins.data.bins.length ? <ul className="divide-y rounded-lg border border-border bg-card shadow-card">
+            {bins.data.bins.map((bin) => <li key={bin.id} className="flex flex-wrap items-center gap-3 p-3 hover:bg-muted/40">
               <div className="min-w-0 flex-1 basis-44">
                 <p className="break-words text-sm font-semibold"><span className="font-mono">{bin.codigo}</span> · {bin.nome}</p>
-                <p className="break-words text-xs text-muted-foreground">{caminho(bin.local_id, mapa)} · Ordem {bin.ordem_coleta} · {bin.ativo ? 'Ativo' : 'Inativo'}</p>
+                <p className="break-words text-xs text-muted-foreground">{caminho(bin.local_id, mapa)} · Ordem {bin.ordem_coleta}</p>
                 {bin.etiqueta && <p className="break-all font-mono text-xs text-muted-foreground">{bin.etiqueta}</p>}
               </div>
-              <div className="flex gap-1">
+              <div className="flex items-center gap-1"><Badge variant={bin.ativo ? 'success' : 'neutral'}>{bin.ativo ? 'Ativo' : 'Inativo'}</Badge>
                 <Button size="icon" variant="ghost" aria-label={'Imprimir etiqueta ' + bin.codigo} onClick={() => void imprimir(bin, caminho(bin.local_id, mapa))}><Printer className="size-4" /></Button>
                 {podeEditar && <Button size="icon" variant="ghost" aria-label={'Editar BIN ' + bin.codigo} onClick={() => abreEdicao({ tipo: 'bin', item: bin })}><Pencil className="size-4" /></Button>}
               </div>
@@ -218,12 +235,13 @@ function EstoquePage() {
         </>}
       </section> : <section aria-label="Locais de estoque">
         {locais.isPending && <p role="status">Carregando locais…</p>}
-        {locais.isSuccess && (itensLocais.length ? <ul className="divide-y rounded-lg border border-border bg-card">
-          {[...itensLocais].sort((a, b) => caminho(a.id, mapa).localeCompare(caminho(b.id, mapa), 'pt-BR')).map((item) => <li key={item.id} className="flex items-center justify-between gap-2 p-3">
+        {locais.isSuccess && (itensLocais.length ? <ul className="divide-y rounded-lg border border-border bg-card shadow-card">
+          {[...itensLocais].sort((a, b) => caminho(a.id, mapa).localeCompare(caminho(b.id, mapa), 'pt-BR')).map((item) => <li key={item.id} className="flex items-center justify-between gap-2 p-3 hover:bg-muted/40">
             <div className="min-w-0">
               <p className="break-words text-sm font-semibold">{caminho(item.id, mapa)}</p>
-              <p className="text-xs text-muted-foreground">{item.tipo} · {item.ativo ? 'Ativo' : 'Inativo'}</p>
+              <p className="text-xs text-muted-foreground">{item.tipo}</p>
             </div>
+            <Badge variant={item.ativo ? 'success' : 'neutral'} className="ml-auto">{item.ativo ? 'Ativo' : 'Inativo'}</Badge>
             {podeEditar && <Button size="icon" variant="ghost" aria-label={'Editar local ' + item.nome} onClick={() => abreEdicao({ tipo: 'local', item })}><Pencil className="size-4" /></Button>}
           </li>)}
         </ul> : <p className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">Ainda não há locais cadastrados.</p>)}

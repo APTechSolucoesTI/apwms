@@ -28,20 +28,21 @@ describe.skipIf(!redisUrl)('limite do Bling compartilhado no Redis', () => {
     await Promise.all([first?.quit(), second?.quit()]);
   });
 
-  it('mantém o orçamento entre clientes independentes e limita contas isoladamente', async () => {
+  it('espaça os pedidos entre clientes independentes e separa contas', async () => {
     const account = randomUUID();
-    const a = new BlingRateLimiter(first, account, 2);
-    const b = new BlingRateLimiter(second, account, 2);
-    expect(await a.take()).toBe(1);
-    expect(await b.take()).toBe(2);
-    await expect(a.take()).rejects.toMatchObject({ kind: 'budget' });
-    expect(await new BlingRateLimiter(second, randomUUID(), 2).take()).toBe(1);
+    const a = new BlingRateLimiter(first, account);
+    const b = new BlingRateLimiter(second, account);
+    const started = performance.now();
+    const ordens = await Promise.all([a.take(), b.take(), a.take(), b.take()]);
+    expect(ordens.sort()).toEqual([1, 2, 3, 4]);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(1000);
+    expect(await new BlingRateLimiter(second, randomUUID()).take()).toBe(1);
   });
 
   it('aplica a pausa comunicada pelo provedor a todos os consumidores da conta', async () => {
     const account = randomUUID();
-    const a = new BlingRateLimiter(first, account, 100);
-    const b = new BlingRateLimiter(second, account, 100);
+    const a = new BlingRateLimiter(first, account);
+    const b = new BlingRateLimiter(second, account);
     await a.pause(8_000);
     await b.pause(1_000);
     try {

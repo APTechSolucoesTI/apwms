@@ -81,4 +81,25 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
     expect(disponiveis.json().items).toHaveLength(0);
     expect(reservados.json()).toMatchObject({ total: 1, items: [{ id: p.id }] });
   });
+
+  it('lista apenas o produto conectado e preserva a consulta da cópia anterior', async () => {
+    const conexao = await db.insertInto('integracao_bling').values({
+      empresa_id: empresa, client_id: 'catalogo-test', nome: 'Catálogo atual',
+    }).returning('id').executeTakeFirstOrThrow();
+    const atual = await db.insertInto('produtos').values({
+      empresa_id: empresa, integracao_id: conexao.id, id_bling: 125445, codigo: 'COPIA-QA',
+      nome: 'QA Produto atual',
+    }).returning('id').executeTakeFirstOrThrow();
+    const anterior = await db.insertInto('produtos').values({
+      empresa_id: empresa, id_bling: 125445, codigo: 'copia-qa', nome: 'QA Produto anterior',
+    }).returning('id').executeTakeFirstOrThrow();
+
+    const catalogo = await app.inject('/api/produtos?search=QA%20Produto');
+    expect(catalogo.statusCode, catalogo.body).toBe(200);
+    expect(catalogo.json()).toMatchObject({ total: 1, items: [{ id: atual.id }] });
+    const legado = await app.inject('/api/produtos?search=QA%20Produto&catalogo=legado');
+    expect(legado.statusCode, legado.body).toBe(200);
+    expect(legado.json()).toMatchObject({ total: 1, items: [{ id: anterior.id }] });
+    expect((await app.inject('/api/produtos/' + anterior.id)).statusCode).toBe(200);
+  });
 });

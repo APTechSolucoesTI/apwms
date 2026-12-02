@@ -402,8 +402,7 @@ function ConexaoDetalhePage() {
                 </div>
               ) : (
                 <p className="rounded-md bg-warning-bg px-3 py-2 text-xs text-warning-fg">
-                  Nenhum webhook configurado para esta conexão. Sem ele, as mudanças feitas
-                  no Bling só chegam ao WMS na sincronização periódica.
+                  Configure um webhook nesta conexão para receber alterações do Bling conforme elas acontecem.
                 </p>
               )}
             </CardContent>

@@ -42,7 +42,7 @@ docs/
 - Para criar a conta administrativa no banco inicial, configure `SEED_ADMIN_EMAIL` e uma senha única com pelo menos 16 caracteres em `SEED_ADMIN_SENHA`. O seed não redefine a senha de contas existentes em produção.
 - O serviço `migrate` aplica as migrations, executa o seed quando configurado e precisa sair com código zero antes da API subir.
 - Aponte o domínio para o serviço `web`, na porta 80. Valide `/healthz` e `/api/health`.
-- Mantenha `BLING_REQUESTS_ENABLED=false` enquanto a capacidade compartilhada com o APBling não estiver validada. Essa configuração pausa a fila e as chamadas ao provedor. Consulte a configuração de webhooks e as limitações do Full na [auditoria](docs/AUDITORIA-NADEL.md).
+- Habilite `BLING_REQUESTS_ENABLED=true` nas instalações com uma conta Bling configurada. Mantenha `WORKER_SYNC_EVERY_SECONDS=0` para operar por webhook e consultas pontuais. Consulte os [detalhes da integração](docs/OPERACAO-WMS-FULL.md).
 
 ## Etapas
 

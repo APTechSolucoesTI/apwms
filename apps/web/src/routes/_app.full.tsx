@@ -1,76 +1,143 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { ChevronLeft, ChevronRight, Eye, Info, Search, Truck, X } from 'lucide-react';
+import { PageHeading } from '@/components/layout/page-heading';
 import { StatusBadge } from '@/components/common/status-badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { remessasFullQuery } from '@/lib/remessas-full';
 
 export const Route = createFileRoute('/_app/full')({
   component: FullPage,
 });
 
+const pageSize = 10;
+const dataCurta = new Intl.DateTimeFormat('pt-BR');
+
 function FullPage() {
-  const { data: remessas, isPending } = useQuery({
-    queryKey: ['remessas-full'],
-    queryFn: async () => api<{ items: any[]; total: number }>('/api/remessas-full?pageSize=50'),
-  });
+  const [busca, setBusca] = useState('');
+  const [termo, setTermo] = useState('');
+  const [pagina, setPagina] = useState(1);
+  const remessas = useQuery({ ...remessasFullQuery(pagina, pageSize, termo), placeholderData: keepPreviousData });
+  const atual = remessas.data?.page ?? pagina;
+  const total = remessas.data?.total ?? 0;
+  const paginas = Math.max(1, Math.ceil(total / pageSize));
+
+  function buscar(termo: string) {
+    setTermo(termo.trim());
+    setPagina(1);
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Remessas Full</h1>
-          <p className="text-sm text-muted-foreground">Separação e envio de estoque para o CD do Mercado Livre.</p>
-        </div>
+    <div className="mx-auto max-w-[90rem] space-y-5">
+      <PageHeading title="Remessas Full" description="Separe e acompanhe os envios de estoque para o Mercado Livre." />
+
+      <div className="flex items-start gap-3 rounded-md border border-info/20 bg-info-bg px-4 py-3 text-info-fg">
+        <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <p className="text-sm">
+          A sincronização automática aguarda um recurso oficial para consultar os envios planejados no Seller Center.
+        </p>
       </div>
 
-      <p className="rounded-md border border-border bg-card p-4 text-sm text-muted-foreground">
-        A sincronização automática aguarda um recurso oficial para consultar os envios planejados no Seller Center.
-      </p>
-
       <Card>
-        <CardHeader>
+        <CardHeader className="gap-3 border-b">
           <CardTitle>Lista de remessas</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {isPending ? (
-            <div className="h-64 flex items-center justify-center"><span className="animate-pulse rounded-full bg-muted w-8 h-8"></span></div>
-          ) : remessas?.items.length ? (
-            <table className="w-full text-sm border-collapse">
-              <thead>
-                <tr className="text-left text-xs text-muted-foreground border-b border-border">
-                  <th className="pb-3">Remessa ML</th>
-                  <th className="pb-3">Status</th>
-                  <th className="pb-3 text-center">Itens</th>
-                  <th className="hidden pb-3 text-right sm:table-cell">Criado em</th>
-                  <th className="pb-3 text-right">Ação</th>
-                </tr>
-              </thead>
-              <tbody>
-                {remessas.items.map((r) => (
-                  <tr key={r.id} className="border-b border-border hover:bg-muted/50">
-                    <td className="break-all py-3 pr-2 font-mono text-xs">{r.id_remessa_ml}</td>
-                    <td className="py-3"><StatusBadge status={r.status_wms} /></td>
-                    <td className="py-3 text-center">{r.qtd_itens_confirmados ?? 0} / {r.qtd_itens ?? 0}</td>
-                    <td className="hidden py-3 text-right text-xs sm:table-cell">{new Date(r.criado_em).toLocaleString('pt-BR')}</td>
-                    <td className="py-3 text-right">
-                      <Link
-                        to="/full/$id"
-                        params={{ id: String(r.id) }}
-                        className="inline-flex min-h-11 items-center rounded-md px-2 text-xs sm:min-h-9 sm:px-3 font-medium hover:bg-accent hover:text-accent-foreground"
-                      >
-                        Ver
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <div className="h-64 flex flex-col items-center justify-center text-muted-foreground">
-              Nenhuma remessa disponível.
+          <form
+            onSubmit={(event) => { event.preventDefault(); buscar(busca); }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <label htmlFor="buscar-remessa" className="sr-only">Número da remessa</label>
+            <div className="relative max-w-md flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <Input
+                id="buscar-remessa"
+                type="search"
+                value={busca}
+                onChange={(event) => setBusca(event.target.value)}
+                placeholder="Número da remessa"
+                className="min-w-0 pl-9 sm:h-8"
+              />
             </div>
-          )}
-        </CardContent>
+            <Button type="submit" size="sm" variant="outline">Buscar</Button>
+            {(busca || termo) && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => { setBusca(''); buscar(''); }}>
+                <X className="size-4" aria-hidden="true" /> Limpar
+              </Button>
+            )}
+          </form>
+        </CardHeader>
+        {remessas.isPending ? (
+          <CardContent role="status" className="space-y-3 pt-4">
+            <span className="sr-only">Carregando remessas</span>
+            <Skeleton className="h-9" />
+            <Skeleton className="h-9" />
+          </CardContent>
+        ) : remessas.isError ? (
+          <CardContent role="alert" className="space-y-2 pt-4">
+            <p>Não foi possível carregar as remessas.</p>
+            <Button size="sm" variant="outline" onClick={() => void remessas.refetch()}>Tentar novamente</Button>
+          </CardContent>
+        ) : remessas.data?.items.length ? (
+          <>
+            <nav aria-label="Paginação das remessas" className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
+              <span role="status">
+                {remessas.isFetching ? 'Atualizando remessas…' : `${(atual - 1) * pageSize + 1}–${Math.min(atual * pageSize, total)} de ${total}`}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="ghost" size="icon" aria-label="Página anterior" disabled={remessas.isFetching || atual <= 1} onClick={() => setPagina(atual - 1)}>
+                  <ChevronLeft className="size-4" aria-hidden="true" />
+                </Button>
+                <span>Página {atual} de {paginas}</span>
+                <Button type="button" variant="ghost" size="icon" aria-label="Próxima página" disabled={remessas.isFetching || atual >= paginas} onClick={() => setPagina(atual + 1)}>
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </nav>
+            <div className="max-h-[calc(100dvh-16rem)] overflow-auto">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Remessa ML</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" className="text-right">Itens</th>
+                    <th scope="col" className="hidden text-right sm:table-cell">Criada em</th>
+                    <th scope="col" className="text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {remessas.data.items.map((remessa) => (
+                    <tr key={remessa.id}>
+                      <td className="font-mono font-medium break-all">{remessa.id_remessa_ml}</td>
+                      <td><StatusBadge status={remessa.status_wms} /></td>
+                      <td className="text-right whitespace-nowrap tabular-nums">{remessa.qtd_itens_confirmados ?? 0} / {remessa.qtd_itens ?? 0}</td>
+                      <td className="hidden text-right whitespace-nowrap text-muted-foreground sm:table-cell">{dataCurta.format(new Date(remessa.criado_em))}</td>
+                      <td className="text-right">
+                        <Button asChild variant="ghost" size="icon">
+                          <Link to="/full/$id" params={{ id: remessa.id }} aria-label={`Ver remessa ${remessa.id_remessa_ml}`}>
+                            <Eye className="size-4" aria-hidden="true" />
+                          </Link>
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <CardContent className="grid min-h-44 place-items-center p-6 text-center">
+            <div>
+              <span className="mx-auto mb-3 grid size-10 place-items-center rounded-md bg-muted text-muted-foreground">
+                <Truck className="size-5" aria-hidden="true" />
+              </span>
+              <p className="font-semibold">{termo ? 'Nenhuma remessa corresponde à busca' : 'Nenhuma remessa cadastrada'}</p>
+              {termo && <p className="mt-1 text-xs text-muted-foreground">Confira o número informado ou limpe a busca.</p>}
+            </div>
+          </CardContent>
+        )}
       </Card>
     </div>
   );

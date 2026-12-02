@@ -9,17 +9,22 @@
   --card-foreground: #111827;
   --popover: #ffffff;
   --popover-foreground: #111827;
-  --primary: #137a98;
+  --primary: #1686a7;
+  --primary-strong: #11728f;
+  --primary-hover: #0f647e;
+  --focus: var(--brand-dark);
+  --navigation-active: #e9f6f9;
+  --navigation-active-foreground: #155e75;
   --primary-foreground: #ffffff;
   --secondary: #e9f6f9;
   --secondary-foreground: #155e75;
   --accent: #ddf4f8;
   --accent-foreground: #155e75;
   --muted: #f1f3f5;
-  --muted-foreground: #626d80;
+  --muted-foreground: #667085;
   --border: #e4e7ec;
   --input: #dde1e7;
-  --ring: #137a98;
+  --ring: #45bdd6;
   --destructive: #e7000b;
   --destructive-foreground: #ffffff;
   --sidebar: #ffffff;
@@ -58,6 +63,11 @@
   --popover: #121317;
   --popover-foreground: #f4f6f8;
   --primary: #47c4dd;
+  --primary-strong: #47c4dd;
+  --primary-hover: #61d0e6;
+  --focus: var(--ring);
+  --navigation-active: #16333f;
+  --navigation-active-foreground: #a5f3fc;
   --primary-foreground: #041115;
   --secondary: #17191d;
   --secondary-foreground: #f4f6f8;
@@ -92,6 +102,11 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-strong: var(--primary-strong);
+  --color-primary-hover: var(--primary-hover);
+  --color-focus: var(--focus);
+  --color-navigation-active: var(--navigation-active);
+  --color-navigation-active-foreground: var(--navigation-active-foreground);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -140,10 +155,44 @@
   h1, h2, h3, h4 {
     letter-spacing: -0.02em;
   }
+  button:not(:disabled), a[href] {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       animation-duration: 0.01ms !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+
+@layer components {
+  .brand-mark {
+    background: var(--brand-gradient);
+    color: white;
+  }
+
+  .data-table {
+    @apply w-full border-separate border-spacing-0 text-xs;
+  }
+
+  .data-table thead th {
+    @apply sticky top-0 z-10 h-8 border-b bg-muted px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide whitespace-nowrap text-muted-foreground uppercase;
+  }
+
+  .data-table tbody td {
+    @apply border-b px-2 py-1.5 align-middle;
+  }
+
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+
+  .data-table tbody tr:hover {
+    @apply bg-muted/60;
   }
 }

@@ -28,7 +28,6 @@ export const envSchema = z.object({
   // Só sobram no ambiente os segredos que a aplicação usa para si mesma.
   WEBHOOK_BASE_URL: optionalUrl,
   BLING_REQUESTS_ENABLED: z.stringbool().default(false),
-  BLING_ORCAMENTO_DIARIO: z.coerce.number().int().min(1).max(120_000).default(1000),
 });
 
 export type ApiEnv = z.infer<typeof envSchema>;
