@@ -57,6 +57,7 @@ type ConexaoBling = {
 type BlingStatus = {
   conexoes: ConexaoBling[];
   catalogo: { produtos: number; kits: number; anuncios_mlb: number };
+  chamadas_habilitadas: boolean;
 };
 
 type ConexaoMl = {
@@ -137,15 +138,6 @@ function IntegracaoPage() {
     queryKey: ['integracao-ml'],
     queryFn: async () => api<MlStatus>('/api/integrations/ml'),
     refetchInterval: 15000,
-  });
-
-  const importarMl = useMutation({
-    mutationFn: async () => api('/api/remessas-full/importar', { method: 'POST' }),
-    onSuccess: () => {
-      setMensagem('Importação de remessas enfileirada.');
-      queryClient.invalidateQueries({ queryKey: ['integracao-ml'] });
-    },
-    onError: (erro: any) => setMensagem(erro?.message ?? 'Erro ao solicitar importação.'),
   });
 
   const diagnosticarMl = useMutation({
@@ -262,7 +254,7 @@ function IntegracaoPage() {
                         variant="outline"
                         size="sm"
                         onClick={() => sincronizar.mutate(undefined)}
-                        disabled={sincronizar.isPending}
+                        disabled={sincronizar.isPending || !bling.data?.chamadas_habilitadas}
                       >
                         <RefreshCw
                           className={`mr-1.5 size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
@@ -271,7 +263,7 @@ function IntegracaoPage() {
                         Sincronizar todas
                       </Button>
                     )}
-                    <Button size="sm" onClick={() => setNovaAberta((v) => !v)}>
+                    <Button size="sm" disabled={!bling.data?.chamadas_habilitadas} onClick={() => setNovaAberta((v) => !v)}>
                       <Plus className="mr-1.5 size-4" aria-hidden="true" />
                       Nova conexão
                     </Button>
@@ -280,6 +272,11 @@ function IntegracaoPage() {
               </CardHeader>
 
               <CardContent className="space-y-4">
+                {bling.data?.chamadas_habilitadas === false && (
+                  <p role="status" className="rounded-md border border-border bg-muted p-3 text-sm">
+                    Chamadas do WMS ao Bling pausadas. O catálogo permanece disponível para consulta.
+                  </p>
+                )}
                 {conexoesBling.length > 0 ? (
                   <ul className="space-y-2">
                     {conexoesBling.map((conexao) => (
@@ -491,8 +488,7 @@ function IntegracaoPage() {
                       Contas Mercado Livre
                     </CardTitle>
                     <CardDescription>
-                      Importa as remessas Full e baixa as etiquetas. O catálogo de produtos vem
-                      do Bling; o ML entra pelas remessas e pelos vínculos MLB↔SKU.
+                      Autorize e diagnostique suas contas do Mercado Livre. A sincronização dos envios planejados no Full aguarda um recurso oficial do Seller Center.
                     </CardDescription>
                   </div>
                   <Button size="sm" onClick={() => setNovaAberta((v) => !v)}>
@@ -535,18 +531,6 @@ function IntegracaoPage() {
                         <div className="flex gap-2">
                           {conexao.conectado && (
                             <>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => importarMl.mutate()}
-                                disabled={importarMl.isPending}
-                              >
-                                <RefreshCw
-                                  className={`mr-1.5 size-4 ${importarMl.isPending ? 'animate-spin' : ''}`}
-                                  aria-hidden="true"
-                                />
-                                Importar remessas
-                              </Button>
                               <Button
                                 variant="outline"
                                 size="sm"

@@ -26,12 +26,6 @@ function FullDetalhePage() {
 
   const invalidar = () => queryClient.invalidateQueries({ queryKey: ['remessa', id] });
 
-  const baixarEtiquetas = useMutation({
-    mutationFn: async () => api(`/api/remessas-full/${id}/baixar-etiquetas`, { method: 'POST' }),
-    onSuccess: () => setErro(null),
-    onError: (e: any) => setErro(e?.message ?? 'Não foi possível baixar as etiquetas.'),
-  });
-
   const conferirFinal = useMutation({
     mutationFn: async () =>
       api(`/api/separacao/remessa/${id}/conferir-final`, {
@@ -72,14 +66,6 @@ function FullDetalhePage() {
           <Button variant="outline" size="sm">← Voltar</Button>
         </Link>
         <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => baixarEtiquetas.mutate()}
-            disabled={baixarEtiquetas.isPending}
-          >
-            {baixarEtiquetas.isPending ? 'Baixando…' : 'Baixar etiquetas'}
-          </Button>
           {emSeparacao && (
             <Button onClick={() => window.location.replace('/coletor')}>
               Separar no coletor
@@ -227,7 +213,7 @@ function FullDetalhePage() {
         </CardContent>
       </Card>
 
-      {volumes?.length && (
+      {volumes?.length > 0 ? (
         <Card>
           <CardHeader>
             <CardTitle>Volumes / Caixas master</CardTitle>
@@ -264,6 +250,13 @@ function FullDetalhePage() {
                 ))}
               </tbody>
             </table>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <CardHeader><CardTitle>Etiquetas e volumes</CardTitle></CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            As etiquetas da remessa ficam em Gestão de envios Full no Seller Center.
           </CardContent>
         </Card>
       )}

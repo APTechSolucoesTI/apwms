@@ -1,4 +1,4 @@
-import { decryptSecret, encryptSecret, type DB } from '@wms/db';
+import { BlingRateLimiter, decryptSecret, encryptSecret, recordBlingThrottle, type DB } from '@wms/db';
 import type { Kysely } from 'kysely';
 
 export const BLING_API_BASE = 'https://api.bling.com.br/Api/v3';
@@ -45,6 +45,7 @@ export type BlingAuth = {
   refreshToken: string | null;
   clientId: string;
   clientSecret: string;
+  accountId: string | null;
   idLoja: string | null;
 };
 
@@ -84,6 +85,7 @@ export async function readBlingAuth(
       ? decryptSecret(row.encrypted_refresh_token, encryptionKey)
       : null,
     clientId: row.client_id,
+    accountId: row.empresa_bling_id,
     clientSecret: row.encrypted_client_secret
       ? decryptSecret(row.encrypted_client_secret, encryptionKey)
       : '',
@@ -96,6 +98,7 @@ async function refreshAccessToken(
   row: TokenRow,
   clientSecret: string,
   encryptionKey: string,
+  limiter: BlingRateLimiter,
 ): Promise<string> {
   if (!row.encrypted_refresh_token) throw new BlingApiError(401, 'refresh_token ausente');
   const refreshToken = decryptSecret(row.encrypted_refresh_token, encryptionKey);
@@ -105,17 +108,21 @@ async function refreshAccessToken(
   params.set('refresh_token', refreshToken);
   // O Bling exige Basic Auth (client_id:client_secret) na renovação.
   const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
+  await limiter.take();
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: '1.0',
+      'enable-jwt': '1',
       Authorization: `Basic ${basicAuth}`,
     },
     body: params,
+    signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new BlingApiError(response.status, 'Falha ao renovar token do Bling');
+  if (!response.ok) await throwBlingResponse(response, limiter, 'Falha ao renovar token do Bling');
   const token = (await response.json()) as BlingToken;
+  if (!token.access_token) throw new BlingApiError(502, 'Token ausente na resposta do Bling');
   await db
     .updateTable('integracao_bling')
     .set({
@@ -139,67 +146,15 @@ export type BlingRequestOptions = {
   semRenovacao?: boolean;
 };
 
-/**
- * O Bling aceita no máximo 3 requisições por segundo por token. Uma
- * sincronização de catálogo dispara milhares de chamadas seguidas, então sem
- * esse espaçador a API responde 429 e a sincronização trava. Mantemos 2
- * requisições por segundo para ficar folgado dentro do limite.
- */
-const REQUISICOES_POR_SEGUNDO = 2;
-const ESPERA_MINIMA_MS = 1000 / REQUISICOES_POR_SEGUNDO;
-/** Tentativas extras quando a API responde 429. */
-const TENTATIVAS_429 = 5;
-/**
- * Tempo máximo de uma requisição. Sem isso, uma chamada que nunca responde
- * trava a sincronização inteira em "processando".
- */
-const TIMEOUT_REQUISICAO_MS = 30_000;
-
-/**
- * Orçamento diário de requisições por token.
- *
- * O cliente da Nadel usa a mesma API do Bling em outros sistemas. Uma
- * sincronização de catálogo pesada não pode consumir o limite do dia e
- * derrubar as outras integrações. Quando o orçamento acaba, o cliente para de
- * chamar a API em vez de insistir.
- */
-const ORCAMENTO_DIARIO_PADRAO = 8000;
-
-const esperar = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
- * O limite do Bling é por TOKEN, não por cliente. Duas sincronizações
- * simultâneas (ou duas conexões usando o mesmo token) somariam o ritmo e
- * estourariam o limite. Por isso o espaçador é compartilhado por integração:
- * todas as instâncias do mesmo token passam pelo mesmo semaphore.
- */
-const espacadores = new Map<
-  string,
-  { ultimaRequisicaoEm: number; requisicoesHoje: number; dia: number }
->();
-
-function espacadorDe(chave: string) {
-  const hoje = new Date().getUTCDate();
-  let espacador = espacadores.get(chave);
-  if (!espacador) {
-    espacador = { ultimaRequisicaoEm: 0, requisicoesHoje: 0, dia: hoje };
-    espacadores.set(chave, espacador);
-  } else if (espacador.dia !== hoje) {
-    espacador.dia = hoje;
-    espacador.requisicoesHoje = 0;
-    espacador.ultimaRequisicaoEm = 0;
+async function throwBlingResponse(
+  response: Response,
+  limiter: BlingRateLimiter,
+  reason: string,
+): Promise<never> {
+  if (response.status === 429) {
+    throw await recordBlingThrottle(response, limiter);
   }
-  return espacador;
-}
-
-export class BlingLimiteDiarioError extends Error {
-  constructor(readonly usadas: number, readonly limite: number) {
-    super(
-      `Orçamento diário de requisições ao Bling esgotado (${usadas}/${limite}). ` +
-        `A sincronização foi interrompida para não comprometer as outras integrações que usam esta API.`,
-    );
-    this.name = 'BlingLimiteDiarioError';
-  }
+  throw new BlingApiError(response.status, reason);
 }
 
 /**
@@ -207,50 +162,23 @@ export class BlingLimiteDiarioError extends Error {
  * orçamento diário e tratamento de 429.
  */
 export class BlingClient {
-  /**
-   * Espaçador compartilhado por integração. O limite do Bling vale por token,
-   * então duas syncs da mesma conexão não podem andar cada uma no seu ritmo.
-   */
-  private readonly espacador: { ultimaRequisicaoEm: number; requisicoesHoje: number; dia: number };
+  private accessToken: string;
+  private used = 0;
 
   constructor(
     private readonly db: Kysely<DB>,
     private readonly auth: BlingAuth,
     private readonly clientSecret: string,
     private readonly encryptionKey: string,
-    /** Orçamento diário de requisições. */
-    private readonly orcamentoDiario: number = ORCAMENTO_DIARIO_PADRAO,
+    private readonly limiter: BlingRateLimiter,
+    private readonly orcamentoDiario: number,
   ) {
-    this.espacador = espacadorDe(auth.integrationId);
-  }
-
-  /**
-   * Espera o tempo necessário para não estourar o limite de 3 req/s e
-   * verifica o orçamento diário.
-   *
-   * A vaga é RESERVADA antes da espera: sem isso, duas chamadas que entram
-   * no mesmo instante calculam o mesmo delay e disparam juntas, estourando o
-   * limite mesmo com o espaçador compartilhado.
-   */
-  private async aguardarVaga(): Promise<void> {
-    const espacador = this.espacador;
-    if (espacador.requisicoesHoje >= this.orcamentoDiario) {
-      throw new BlingLimiteDiarioError(espacador.requisicoesHoje, this.orcamentoDiario);
-    }
-
-    // Reserva o instante desta requisição e devolve quanto falta esperar.
-    const agora = Date.now();
-    const instante = Math.max(agora, espacador.ultimaRequisicaoEm + ESPERA_MINIMA_MS);
-    espacador.ultimaRequisicaoEm = instante;
-    espacador.requisicoesHoje += 1;
-
-    const espera = instante - agora;
-    if (espera > 0) await esperar(espera);
+    this.accessToken = auth.accessToken;
   }
 
   /** Quantas requisições esta integração já fez hoje. */
   get requisicoesUsadas(): number {
-    return this.espacador.requisicoesHoje;
+    return this.used;
   }
 
   get limiteDiario(): number {
@@ -265,72 +193,38 @@ export class BlingClient {
       else url.searchParams.set(key, String(value));
     }
     const send = async (accessToken: string): Promise<T> => {
-      let tentativa = 0;
-      for (;;) {
-        await this.aguardarVaga();
-        // Timeout: sem ele, uma requisição que nunca responde deixa a
-        // sincronização travada em "processando" para sempre.
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), TIMEOUT_REQUISICAO_MS);
-        let response: Response;
-        try {
-          response = await fetch(url, {
-            method: options.method ?? 'GET',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            signal: controller.signal,
-            ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-          });
-        } catch (error) {
-          clearTimeout(timer);
-          if ((error as Error).name === 'AbortError') {
-            // Timeout não é 429: repetir não adianta.
-            throw new BlingApiError(
-              408,
-              `Tempo esgotado (${TIMEOUT_REQUISICAO_MS / 1000}s) em ${path}. A requisição foi abortada.`,
-            );
-          }
-          throw error;
-        }
-        clearTimeout(timer);
-        if (response.ok) {
-          if (response.status === 204) return undefined as T;
-          return (await response.json()) as T;
-        }
-
-        const text = await response.text();
-        let body: unknown = text;
-        try {
-          body = JSON.parse(text);
-        } catch {
-          /* mantém o texto bruto */
-        }
-
-        // 429: o limite por segundo estourou. Espera e tenta de novo.
-        if (response.status === 429 && tentativa < TENTATIVAS_429) {
-          tentativa += 1;
-          const espera = Math.min(1500 * tentativa, 8000);
-          await esperar(espera);
-          continue;
-        }
-        throw new BlingApiError(response.status, `Erro ${response.status} em ${path}`, body);
-      }
+      this.used = await this.limiter.take();
+      const response = await fetch(url, {
+        method: options.method ?? 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(30_000),
+        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      });
+      if (!response.ok) await throwBlingResponse(response, this.limiter, `Erro ${response.status} em ${path}`);
+      if (response.status === 204) return undefined as T;
+      return (await response.json()) as T;
     };
 
+    const requestedToken = this.accessToken;
     try {
-      return await send(this.auth.accessToken);
+      return await send(requestedToken);
     } catch (error) {
       if (error instanceof BlingApiError && error.statusCode === 401 && !options.semRenovacao) {
-        const row = await this.db
-          .selectFrom('integracao_bling')
-          .selectAll()
-          .where('id', '=', this.auth.integrationId)
-          .executeTakeFirstOrThrow();
-        const token = await refreshAccessToken(this.db, row, this.clientSecret, this.encryptionKey);
-        return send(token);
+        this.accessToken = await this.db.transaction().execute(async (trx) => {
+          const row = await trx.selectFrom('integracao_bling').selectAll()
+            .where('id', '=', this.auth.integrationId)
+            .where('empresa_id', '=', this.auth.empresaId)
+            .forUpdate().executeTakeFirstOrThrow();
+          if (!row.encrypted_access_token) throw new BlingApiError(401, 'Integração desconectada');
+          const latest = decryptSecret(row.encrypted_access_token, this.encryptionKey);
+          if (latest !== requestedToken) return latest;
+          return refreshAccessToken(trx, row, this.clientSecret, this.encryptionKey, this.limiter);
+        });
+        return send(this.accessToken);
       }
       throw error;
     }

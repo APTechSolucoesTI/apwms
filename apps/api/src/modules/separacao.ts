@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { requireEmpresa, requireAdmin, ApiError } from '../authz/context.js';
+import { requireEmpresa, requireAdmin, ApiError, notFound } from '../authz/context.js';
 import type { Resources } from './resources.js';
 
 const conferirItemSchema = z.object({
@@ -14,19 +14,62 @@ const voltarItemSchema = z.object({
 });
 
 const conferirFinalSchema = z.object({
-  /**
-   * NF do Mercado Livre. É obrigatória para concluir a remessa — é o controle
-   * do fluxograma: "NF entregue ao financeiro antes de concluir".
-   */
   nf_numero: z.string().trim().min(1, 'Informe o número da NF').optional(),
   nf_data: z.string().trim().optional(),
   observacao: z.string().optional(),
 });
 
+function remessaDaEmpresa(db: Resources['db'], empresaId: string) {
+  return db.selectFrom('remessas_full').where('empresa_id', '=', empresaId);
+}
+
+function separacaoAberta(status: string) {
+  return status === 'rascunho' || status === 'separando';
+}
+
+async function bloquearItem(db: Resources['db'], empresaId: string, id: string) {
+  // Todas as mutações da separação bloqueiam primeiro a remessa. Assim a
+  // conferência final e as correções de quantidades não passam uma pela outra.
+  const remessa = await remessaDaEmpresa(db, empresaId)
+    .select(['id', 'status_wms'])
+    .where('id', '=', db.selectFrom('remessa_itens').select('remessa_id').where('id', '=', id))
+    .forUpdate()
+    .executeTakeFirst();
+  if (!remessa) throw notFound();
+  if (!separacaoAberta(remessa.status_wms)) {
+    throw new ApiError(409, 'separacao_fechada', 'A remessa não está aberta para separação.');
+  }
+  const item = await db.selectFrom('remessa_itens')
+    .selectAll()
+    .where('id', '=', id)
+    .where('remessa_id', '=', remessa.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!item) throw notFound();
+  return item;
+}
+
+async function exigirItensConferidos(db: Resources['db'], remessaId: string) {
+  const itens = await db.selectFrom('remessa_itens')
+    .select(['qtd_coletada', 'qtd_confirmada', 'status_item'])
+    .where('remessa_id', '=', remessaId)
+    .forUpdate()
+    .execute();
+  if (!itens.length) throw new ApiError(409, 'remessa_sem_itens', 'A remessa não tem itens para conferir.');
+  const pendentes = itens.filter(
+    (item) => Number(item.qtd_coletada) !== Number(item.qtd_confirmada) || item.status_item !== 'conferido',
+  );
+  if (pendentes.length) {
+    throw new ApiError(409, 'conferencia_incompleta', `Existem ${pendentes.length} item(ns) não conferido(s).`);
+  }
+}
+
 export function registerSeparacao(app: FastifyInstance, r: Resources) {
   app.get('/api/separacao/remessa/:id/itens', async (req) => {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const remessa = await remessaDaEmpresa(r.db, c.empresaId).select('id').where('id', '=', id).executeTakeFirst();
+    if (!remessa) throw notFound();
     const itens = await r.db
       .selectFrom('remessa_itens')
       .selectAll()
@@ -41,6 +84,7 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
           .selectFrom('produtos')
           .select(['id', 'imagem_url', 'formato', 'nome', 'gtin', 'modo_separacao', 'orientacao_medida'])
           .where('id', 'in', produtoIds)
+          .where('empresa_id', '=', c.empresaId)
           .execute()
       : [];
     const porProduto = new Map(produtos.map((p) => [p.id, p]));
@@ -65,6 +109,7 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
           .selectFrom('produtos')
           .select(['id', 'codigo', 'nome'])
           .where('id', 'in', filhosIds)
+          .where('empresa_id', '=', c.empresaId)
           .execute()
       : [];
     const filhosPorId = new Map(filhos.map((f) => [f.id, f]));
@@ -97,34 +142,36 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const b = conferirItemSchema.parse(req.body);
-    const item = await r.db
-      .selectFrom('remessa_itens')
-      .selectAll()
-      .where('id', '=', id)
-      .executeTakeFirst();
-    if (!item) throw new ApiError(404, 'not_found', 'Item não encontrado.');
-    // qtd_coletada informado = valor absoluto (ex.: metros); ausente = incremento de 1.
-    const qtdColetada =
-      b.qtd_coletada !== undefined ? b.qtd_coletada : Number(item.qtd_coletada ?? 0) + (b.ok ? 1 : 0);
-    const status = qtdColetada >= item.qtd_confirmada ? 'conferido' : b.ok ? 'coletado' : 'erro';
-    const atualizado = await r.db
-      .updateTable('remessa_itens')
-      .set({ qtd_coletada: qtdColetada, status_item: status, atualizado_em: new Date() })
-      .where('id', '=', id)
-      .returningAll()
-      .executeTakeFirst();
+    const atualizado = await r.db.transaction().execute(async (trx) => {
+      const item = await bloquearItem(trx, c.empresaId, id);
+      const atual = Number(item.qtd_coletada);
+      const esperada = Number(item.qtd_confirmada);
+      const reconferindo = atual > 0 && atual === esperada && item.status_item !== 'conferido';
+      // Leituras unitárias incrementam um. A metragem informa o valor absoluto.
+      const quantidade = b.ok ? (b.qtd_coletada ?? (reconferindo ? atual : atual + 1)) : atual;
+      if (b.ok && quantidade > esperada) {
+        throw new ApiError(409, 'quantidade_excedida', 'A quantidade coletada excede a da lista.');
+      }
+      const status = !b.ok ? 'erro' : quantidade === esperada ? 'conferido' : 'coletado';
+      return trx.updateTable('remessa_itens')
+        .set({ qtd_coletada: quantidade, status_item: status, atualizado_em: new Date() })
+        .where('id', '=', id)
+        .where('remessa_id', '=', item.remessa_id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     // Painel e coletores acompanham a separação em tempo real.
-    r.io.to(`remessa:${item.remessa_id}`).emit('separacao:item-conferido', {
-      remessa_id: item.remessa_id,
+    r.io.to(`remessa:${atualizado.remessa_id}`).emit('separacao:item-conferido', {
+      remessa_id: atualizado.remessa_id,
       item_id: id,
       ok: b.ok,
-      qtd_coletada: qtdColetada,
-      status_item: status,
+      qtd_coletada: Number(atualizado.qtd_coletada),
+      status_item: atualizado.status_item,
     });
     r.io.to(`empresa:${c.empresaId}`).emit('separacao:progresso', {
-      remessa_id: item.remessa_id,
+      remessa_id: atualizado.remessa_id,
       item_id: id,
-      status_item: status,
+      status_item: atualizado.status_item,
     });
     return { item: atualizado };
   });
@@ -133,13 +180,18 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const b = voltarItemSchema.parse(req.body);
-    const atualizado = await r.db
-      .updateTable('remessa_itens')
-      .set({ qtd_coletada: b.qtd_coletada, status_item: 'pendente', atualizado_em: new Date() })
-      .where('id', '=', id)
-      .returningAll()
-      .executeTakeFirst();
-    if (!atualizado) throw new ApiError(404, 'not_found', 'Item não encontrado.');
+    const atualizado = await r.db.transaction().execute(async (trx) => {
+      const item = await bloquearItem(trx, c.empresaId, id);
+      if (b.qtd_coletada !== undefined && b.qtd_coletada > Number(item.qtd_coletada)) {
+        throw new ApiError(409, 'quantidade_excedida', 'Desfazer a conferência não pode aumentar a quantidade coletada.');
+      }
+      return trx.updateTable('remessa_itens')
+        .set({ qtd_coletada: b.qtd_coletada, status_item: 'pendente', atualizado_em: new Date() })
+        .where('id', '=', id)
+        .where('remessa_id', '=', item.remessa_id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     return { item: atualizado };
   });
 
@@ -147,26 +199,33 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const b = conferirFinalSchema.parse(req.body);
-    const itens = await r.db.selectFrom('remessa_itens').selectAll().where('remessa_id', '=', id).execute();
-    const pendentes = itens.filter(
-      (i) => Number(i.qtd_coletada ?? 0) < Number(i.qtd_confirmada ?? 0) || i.status_item === 'erro',
-    );
-    if (pendentes.length > 0)
-      throw new ApiError(409, 'conferencia_incompleta', `Existem ${pendentes.length} item(ns) não conferido(s).`);
-    const remessa = await r.db
-      .updateTable('remessas_full')
-      .set({
-        status_wms: 'conferido',
-        nf_numero: b.nf_numero ?? null,
-        nf_data: b.nf_data ? new Date(b.nf_data) : null,
-        observacao: b.observacao ?? null,
-        atualizado_em: new Date(),
-      })
-      .where('id', '=', id)
-      .returningAll()
-      .executeTakeFirst();
-    // Iniciar o job de baixa de estoque no Bling (controle de estoque puro).
-    await r.queues['wms-separacao'].add('baixa-estoque', { remessaId: id, empresaId: c.empresaId }, { attempts: 3, backoff: { type: 'exponential', delay: 5000 } });
+    const remessa = await r.db.transaction().execute(async (trx) => {
+      const atual = await remessaDaEmpresa(trx, c.empresaId)
+        .selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!atual) throw notFound();
+      if (atual.status_wms === 'conferido' && atual.nf_numero && atual.nf_numero === b.nf_numero) {
+        await exigirItensConferidos(trx, id);
+        return atual;
+      }
+      // Permite registrar a NF de remessas antigas que foram liberadas sem o número.
+      if (!separacaoAberta(atual.status_wms) && !(atual.status_wms === 'conferido' && !atual.nf_numero)) {
+        throw new ApiError(409, 'separacao_fechada', 'A remessa não está aberta para conferência.');
+      }
+      await exigirItensConferidos(trx, id);
+      if (!b.nf_numero) throw new ApiError(409, 'nf_ausente', 'Registre o número da NF do Mercado Livre para liberar a remessa.');
+      return trx.updateTable('remessas_full')
+        .set({
+          status_wms: 'conferido',
+          nf_numero: b.nf_numero,
+          nf_data: b.nf_data ? new Date(b.nf_data) : atual.nf_data,
+          observacao: b.observacao ?? atual.observacao,
+          atualizado_em: new Date(),
+        })
+        .where('id', '=', id)
+        .where('empresa_id', '=', c.empresaId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     r.io.to(`empresa:${c.empresaId}`).emit('remessa:atualizada', {
       remessa_id: id,
       status_wms: 'conferido',
@@ -177,24 +236,24 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
   app.post('/api/separacao/remessa/:id/concluir', async (req) => {
     const c = requireAdmin(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const remessa = await r.db.selectFrom('remessas_full').selectAll().where('id', '=', id).executeTakeFirst();
-    if (!remessa) throw new ApiError(404, 'not_found', 'Remessa não encontrada.');
-    if (remessa.status_wms !== 'conferido')
-      throw new ApiError(409, 'nao_conferido', 'A remessa precisa ser conferida antes de concluir.');
-    // Controle do fluxograma: a NF do ML precisa estar registrada antes de
-    // concluir, para o financeiro receber a nota junto com o estoque baixado.
-    if (!remessa.nf_numero)
-      throw new ApiError(
-        409,
-        'nf_ausente',
-        'Registre o número da NF do Mercado Livre antes de concluir a remessa.',
-      );
-    const atualizado = await r.db
-      .updateTable('remessas_full')
-      .set({ status_wms: 'concluido', atualizado_em: new Date() })
-      .where('id', '=', id)
-      .returningAll()
-      .executeTakeFirst();
+    const atualizado = await r.db.transaction().execute(async (trx) => {
+      const remessa = await remessaDaEmpresa(trx, c.empresaId)
+        .selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+      if (!remessa) throw notFound();
+      if (remessa.status_wms !== 'conferido') {
+        throw new ApiError(409, 'nao_conferido', 'A remessa precisa ser conferida antes de concluir.');
+      }
+      if (!remessa.nf_numero) {
+        throw new ApiError(409, 'nf_ausente', 'Registre o número da NF do Mercado Livre antes de concluir a remessa.');
+      }
+      await exigirItensConferidos(trx, id);
+      return trx.updateTable('remessas_full')
+        .set({ status_wms: 'concluido', atualizado_em: new Date() })
+        .where('id', '=', id)
+        .where('empresa_id', '=', c.empresaId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
     r.io.to(`empresa:${c.empresaId}`).emit('remessa:atualizada', {
       remessa_id: id,
       status_wms: 'concluido',

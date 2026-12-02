@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc6 -p tsconfig.build.json",
     "typecheck": "tsc6 --noEmit",
-    "test": "vitest run --exclude \"**/integration/**\"",
+    "test": "vitest run --exclude \"**/integration/**\" --exclude \"**/dist/**\"",
     "dev": "tsx watch src/index.ts"
   },
   "dependencies": {

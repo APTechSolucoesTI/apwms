@@ -29,7 +29,7 @@ docs/
 
 ## Desenvolvimento
 
-1. Copie `.env.example` para `.env` e preencha os segredos (`SESSION_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, `BLING_*`, `ML_*`).
+1. Copie `.env.example` para `.env` e preencha `SESSION_SECRET` e `CREDENTIALS_ENCRYPTION_KEY`. As credenciais dos provedores são cadastradas na central de integrações.
 2. Instale dependências: `pnpm install` (requer pnpm 12).
 3. Suba infra dev: `docker compose -f docker-compose.dev.yml up -d` (Postgres + Redis).
 4. Rode as migrations: `pnpm db:migrate`.
@@ -42,9 +42,9 @@ docs/
 - Para criar a conta administrativa no banco inicial, configure `SEED_ADMIN_EMAIL` e uma senha única com pelo menos 16 caracteres em `SEED_ADMIN_SENHA`. O seed não redefine a senha de contas existentes em produção.
 - O serviço `migrate` aplica as migrations, executa o seed quando configurado e precisa sair com código zero antes da API subir.
 - Aponte o domínio para o serviço `web`, na porta 80. Valide `/healthz` e `/api/health`.
-- Os valores de OAuth pertencem ao ambiente do Dokploy. A troca de códigos OAuth de Bling e Mercado Livre ainda está pendente no código.
+- Mantenha `BLING_REQUESTS_ENABLED=false` enquanto a capacidade compartilhada com o APBling não estiver validada. Essa configuração pausa a fila e as chamadas ao provedor. Consulte a configuração de webhooks e as limitações do Full na [auditoria](docs/AUDITORIA-NADEL.md).
 
 ## Etapas
 
-- Etapa 1 (atual): processo Full completo — sync Bling, import ML, wizard de separação, etiquetas, painel, configurações de webhook.
-- Próximas etapas: APK nativo do coletor, outros fluxos WMS (saída, recebimento, inventário).
+- A recuperação cobre o controle de chamadas ao Bling, o catálogo, a separação e o endereçamento físico com BINS.
+- A entrada automática das remessas criadas no Seller Center depende da confirmação do recurso do Mercado Livre para o aplicativo brasileiro da Nadel. A validação operacional no coletor e a entrega do APK permanecem em aberto.

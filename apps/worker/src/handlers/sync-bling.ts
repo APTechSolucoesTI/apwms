@@ -1,44 +1,8 @@
 import type { WorkerContext } from '../context.js';
-import { sql } from '@wms/db';
+import { BlingRateLimiter, BlingThrottleError, blingRateScope, sql } from '@wms/db';
+import { UnrecoverableError } from 'bullmq';
 import { BlingClient, isBlingApiError, readBlingAuth } from '../integrations/bling-client.js';
-
-type BlingProduto = {
-  id: number;
-  idProdutoPai?: number | null;
-  nome: string;
-  codigo?: string;
-  preco?: number;
-  precoCusto?: number;
-  tipo: string;
-  situacao: string;
-  formato: string;
-  descricaoCurta?: string;
-  descricaoComplementar?: string;
-  imagemURL?: string;
-  unidade?: string;
-  gtin?: string;
-  categoria?: { id: number };
-  tributacao?: { ncm?: string };
-  estoque?: {
-    minimo?: number;
-    maximo?: number;
-    localizacao?: string;
-    saldoVirtualTotal?: number;
-  };
-  /** Midias do produto: a listagem traz `imagemURL` (primeira foto). */
-  midia?: {
-    imagens?: {
-      externas?: { link: string }[];
-      internas?: { link: string; linkMiniatura?: string; ordem?: number }[];
-    };
-  };
-};
-
-type BlingEstrutura = {
-  tipoEstoque?: string;
-  lancamentoEstoque?: string;
-  componentes?: { produto?: { id: number }; quantidade?: number }[];
-};
+import { syncEstruturas, syncProdutos, type BlingProduto } from './sync-bling-produtos.js';
 
 type BlingSaldo = {
   produto: { id: number; codigo?: string };
@@ -133,12 +97,47 @@ async function fecharLog(
 
 export async function handleSyncBling(
   ctx: WorkerContext,
-  job: { data?: { empresaId?: string; integracaoId?: string } },
+  job: { repeatJobKey?: string; data?: {
+    empresaId?: string;
+    integracaoId?: string;
+    modo?: 'completo' | 'incremental' | 'produto' | 'saldo';
+    produtoBlingId?: number;
+    verificarExclusao?: boolean;
+  } },
 ) {
+  if (!ctx.env.BLING_REQUESTS_ENABLED) throw new UnrecoverableError('As chamadas do WMS ao Bling estão pausadas.');
   const empresaId = job.data?.empresaId;
-  if (!empresaId) throw new Error('Sync Bling exige empresaId.');
+  if (!empresaId) throw new UnrecoverableError('Sync Bling exige empresaId.');
   const integracaoId = job.data?.integracaoId;
-  const logId = await abrirLog(ctx, empresaId, 'tudo', integracaoId);
+  const modo = job.data?.modo ?? (job.repeatJobKey ? 'incremental' : null);
+  if (!modo) return { ignorado: 'carga_legada_sem_solicitacao_atual' };
+  const agora = new Date();
+  const produtoBlingId = job.data?.produtoBlingId;
+  if ((modo === 'produto' || modo === 'saldo') && !produtoBlingId) {
+    throw new UnrecoverableError('Produto Bling ausente.');
+  }
+  let atualizacaoDesde: Date | undefined;
+  if (modo === 'incremental') {
+    if (!integracaoId) return { ignorado: 'conexao_ausente' };
+    const ultimaSync = await ctx.db.selectFrom('sincronizacao_log')
+      .select(['iniciado_em', 'detalhes'])
+      .where('empresa_id', '=', empresaId)
+      .where('integracao_id', '=', integracaoId)
+      .where('provedor', '=', 'bling')
+      .where('tipo', 'in', ['tudo', 'incremental'])
+      .where('status', '=', 'concluido')
+      .orderBy('iniciado_em', 'desc')
+      .executeTakeFirst();
+    if (!ultimaSync) return { ignorado: 'aguardando_carga_inicial' };
+    const detalhes = ultimaSync.detalhes as { marco_catalogo?: string };
+    const marco = detalhes.marco_catalogo ? Date.parse(detalhes.marco_catalogo) : NaN;
+    atualizacaoDesde = new Date((Number.isFinite(marco) ? marco : ultimaSync.iniciado_em.getTime()) - 60_000);
+    if (agora.getTime() - atualizacaoDesde.getTime() >= 365 * 86_400_000) {
+      throw new UnrecoverableError('A última carga bem-sucedida é antiga. Solicite uma sincronização completa.');
+    }
+  }
+  const tipo = modo === 'completo' ? 'tudo' : modo;
+  const logId = await abrirLog(ctx, empresaId, tipo, integracaoId);
   const inicio = Date.now();
   const contadores: Contadores = {
     depositos: 0,
@@ -163,32 +162,57 @@ export async function handleSyncBling(
       ctx.env.CREDENTIALS_ENCRYPTION_KEY,
       integracaoId,
     );
-    if (!auth) throw new Error('Integração Bling não conectada para esta empresa.');
+    if (!auth) throw new UnrecoverableError('Integração Bling não conectada para esta empresa.');
+    if (!auth.accountId) {
+      throw new UnrecoverableError('A conta Bling desta conexão precisa ser identificada. Autorize-a novamente antes de sincronizar.');
+    }
+    const origemId = auth.integrationId;
+    const cargaDesde = modo === 'completo'
+      ? (await ctx.db.updateTable('integracao_bling')
+        .set({ carga_catalogo_desde: sql<Date>`coalesce(carga_catalogo_desde, clock_timestamp())` })
+        .where('empresa_id', '=', empresaId).where('id', '=', origemId)
+        .returning('carga_catalogo_desde').executeTakeFirstOrThrow()).carga_catalogo_desde ?? undefined
+      : undefined;
     const client = new BlingClient(
       ctx.db,
       auth,
       auth.clientSecret,
       ctx.env.CREDENTIALS_ENCRYPTION_KEY,
+      new BlingRateLimiter(ctx.redis, blingRateScope(auth.accountId, origemId), ctx.env.BLING_ORCAMENTO_DIARIO),
       ctx.env.BLING_ORCAMENTO_DIARIO,
     );
 
-    await syncDepositos(ctx, client, empresaId, contadores, registrarErro, integracaoId);
-    ctx.log.info({ empresaId, integracaoId }, 'Sync Bling: depósitos concluído');
-    const produtos = await syncProdutos(
+    if (modo === 'completo') await syncDepositos(ctx, client, empresaId, contadores, registrarErro, origemId);
+    if (modo === 'saldo' && produtoBlingId) {
+      await syncSaldos(ctx, client, empresaId, [{ id: produtoBlingId }], contadores, registrarErro, origemId);
+    }
+    const produtos = modo === 'saldo' ? [] : await syncProdutos(
       ctx,
       client,
       empresaId,
       contadores,
       registrarErro,
-      integracaoId,
-    );
+      origemId,
+      {
+        produtoBlingId,
+        dataAlteracaoInicial: atualizacaoDesde && dataBling(atualizacaoDesde),
+        dataAlteracaoFinal: atualizacaoDesde && dataBling(agora),
+        cargaDesde,
+      },
+    ).catch(async (error: unknown) => {
+      if (modo !== 'produto' || !job.data?.verificarExclusao || !produtoBlingId
+          || !isBlingApiError(error) || error.statusCode !== 404) throw error;
+      await ctx.db.updateTable('produtos').set({ situacao: 'I', atualizado_em: new Date() })
+        .where('empresa_id', '=', empresaId).where('integracao_id', '=', origemId)
+        .where('id_bling', '=', produtoBlingId).execute();
+      return [];
+    });
     ctx.log.info({ empresaId, integracaoId, produtos: produtos.length }, 'Sync Bling: produtos concluído');
-    await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro, integracaoId);
+    await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro, origemId, cargaDesde);
     ctx.log.info({ empresaId, integracaoId, kits: contadores.kits }, 'Sync Bling: estruturas concluído');
-    await syncSaldos(ctx, client, empresaId, produtos, contadores, registrarErro, integracaoId);
+    await syncSaldos(ctx, client, empresaId, produtos, contadores, registrarErro, origemId);
     ctx.log.info({ empresaId, integracaoId, saldos: contadores.saldos }, 'Sync Bling: saldos concluído');
-    await syncAnuncios(ctx, client, empresaId, contadores, registrarErro, integracaoId);
-    ctx.log.info({ empresaId, integracaoId, anuncios: contadores.anuncios }, 'Sync Bling: anúncios concluído');
+    if (modo === 'completo') await syncAnuncios(ctx, client, empresaId, contadores, registrarErro, origemId);
 
     await fecharLog(ctx, logId, contadores.erros > 0 ? 'erro' : 'concluido', {
       encontrados: produtos.length,
@@ -197,6 +221,7 @@ export async function handleSyncBling(
       erro: contadores.erros > 0 ? `${contadores.erros} erro(s) durante a sincronização.` : undefined,
       detalhes: {
         integracao_id: integracaoId ?? null,
+        marco_catalogo: (cargaDesde ?? agora).toISOString(),
         depositos: contadores.depositos,
         produtos: contadores.produtos,
         kits_com_composicao: contadores.kits,
@@ -209,6 +234,10 @@ export async function handleSyncBling(
         duracao_ms: Date.now() - inicio,
       },
     });
+    if (modo === 'completo' && contadores.erros === 0) {
+      await ctx.db.updateTable('integracao_bling').set({ carga_catalogo_desde: null })
+        .where('empresa_id', '=', empresaId).where('id', '=', origemId).execute();
+    }
 
     ctx.log.info({ empresaId, integracaoId, ...contadores, amostrasErro: undefined }, 'Sync Bling concluído');
     ctx.io.to(`empresa:${empresaId}`).emit('sync:bling', {
@@ -233,8 +262,35 @@ export async function handleSyncBling(
       },
     });
     ctx.log.error({ empresaId, error: mensagem }, 'Sync Bling falhou');
+    if (modo === 'completo' || (error instanceof BlingThrottleError && error.kind === 'budget')) {
+      throw new UnrecoverableError(mensagem);
+    }
+    if (isBlingApiError(error) && error.statusCode >= 400 && error.statusCode < 500
+        && error.statusCode !== 408 && error.statusCode !== 425) {
+      throw new UnrecoverableError(mensagem);
+    }
     throw error;
   }
+}
+
+function propagarFalhaCritica(error: unknown) {
+  if (error instanceof BlingThrottleError) throw error;
+  if (isBlingApiError(error) && ![404, 403].includes(error.statusCode)) throw error;
+  if (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')) throw error;
+}
+
+const dataBlingFormatter = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Sao_Paulo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+function dataBling(data: Date): string {
+  return dataBlingFormatter.format(data);
 }
 
 async function syncDepositos(
@@ -273,416 +329,8 @@ async function syncDepositos(
       contadores.depositos += 1;
     }
   } catch (error) {
+    propagarFalhaCritica(error);
     registrarErro(`depósitos: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-/**
- * Imagens do produto, na ordem do Bling.
- *
- * A LISTAGEM traz `imagemURL` (a primeira foto). O DETALHE traz `midia.imagens`
- * com todas as fotos — internas (hospedadas no Bling, com miniatura) e externas
- * (link do vendedor). As duas fontes são combinadas aqui.
- */
-function imagensDoProduto(produto: BlingProduto): { url: string; miniatura: string | null; ordem: number; tipo: string; principal: boolean }[] {
-  const resultado: { url: string; miniatura: string | null; ordem: number; tipo: string; principal: boolean }[] = [];
-  const vistas = new Set<string>();
-
-  // Fotos do detalhe (completas).
-  const imagens = produto.midia?.imagens;
-  if (imagens) {
-    const internas = (imagens.internas ?? [])
-      .slice()
-      .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
-    internas.forEach((img, indice) => {
-      const url = img.link?.trim();
-      if (!url || vistas.has(url)) return;
-      vistas.add(url);
-      resultado.push({
-        url,
-        miniatura: img.linkMiniatura?.trim() ?? null,
-        ordem: img.ordem ?? indice,
-        tipo: 'interna',
-        principal: indice === 0,
-      });
-    });
-    (imagens.externas ?? []).forEach((img, indice) => {
-      const url = img.link?.trim();
-      if (!url || vistas.has(url)) return;
-      vistas.add(url);
-      resultado.push({ url, miniatura: null, ordem: 1000 + indice, tipo: 'externa', principal: false });
-    });
-  }
-
-  // Foto da listagem (só ela). Entra como principal se não houver nenhuma.
-  const daListagem = produto.imagemURL?.trim();
-  if (daListagem && !vistas.has(daListagem)) {
-    resultado.unshift({
-      url: daListagem,
-      miniatura: null,
-      ordem: -1,
-      tipo: 'interna',
-      principal: resultado.length === 0,
-    });
-  }
-
-  return resultado;
-}
-
-/**
- * Localização do produto no Bling.
- *
- * A API traz em `estoque.localizacao` (ex.: "14A"). Vem no formato do Bling,
- * que é uma referência de posição — o WMS guarda como está e deixa a
- * organização do deposito para o operador.
- */
-function localizacaoDoProduto(produto: BlingProduto): string | null {
-  const loc = produto.estoque?.localizacao?.trim();
-  return loc ? loc : null;
-}
-
-/**
- * Grava as imagens (todas, não só a principal) e a localização do Bling nas
- * tabelas próprias.
- *
- * As imagens vêm de produto_imagens (o Bling tem várias por produto). A
- * localização do Bling entra em produto_localizacoes como posição importada,
- * mas SÓ se o produto ainda não tiver uma posição cadastrada no WMS — quem
- * cadastrou a mão manda no estoque.
- */
-async function gravarImagensELocalizacoes(
-  ctx: WorkerContext,
-  empresaId: string,
-  integracaoId: string | undefined,
-  lote: BlingProduto[],
-  valores: { _imagens: ReturnType<typeof imagensDoProduto>; _localizacao: string | null }[],
-): Promise<void> {
-  // Produtos do lote, para descobrir o id interno (o insert pode ter criado).
-  const ids = await ctx.db
-    .selectFrom('produtos')
-    .select(['id', 'id_bling'])
-    .where('empresa_id', '=', empresaId)
-    .where('integracao_id', '=', integracaoId ?? null)
-    .where(
-      'id_bling',
-      'in',
-      lote.map((p) => p.id),
-    )
-    .execute();
-  const idPorBling = new Map(ids.map((p) => [p.id_bling, p.id]));
-
-  for (let i = 0; i < lote.length; i++) {
-    const produto = lote[i]!;
-    const produtoId = idPorBling.get(produto.id);
-    if (!produtoId) continue;
-
-    // --- Imagens ---
-    const imagens = valores[i]!._imagens;
-    if (imagens.length) {
-      await ctx.db
-        .insertInto('produto_imagens')
-        .values(
-          imagens.map((img) => ({
-            empresa_id: empresaId,
-            produto_id: produtoId,
-            integracao_id: integracaoId ?? null,
-            url: img.url,
-            url_miniatura: img.miniatura,
-            ordem: img.ordem,
-            tipo: img.tipo,
-            principal: img.principal,
-          })),
-        )
-        .onConflict((oc) =>
-          oc.columns(['produto_id', 'url']).doUpdateSet((eb) => ({
-            url_miniatura: eb.ref('excluded.url_miniatura'),
-            ordem: eb.ref('excluded.ordem'),
-            tipo: eb.ref('excluded.tipo'),
-            principal: eb.ref('excluded.principal'),
-          })),
-        )
-        .execute()
-        .catch(() => undefined);
-    }
-
-    // --- Localização ---
-    const localizacao = valores[i]!._localizacao;
-    if (!localizacao) continue;
-
-    // Se o WMS já tem alguma posição cadastrada para este produto, o Bling
-    // não manda: quem cadastrou a mão manda no estoque.
-    const existentes = await ctx.db
-      .selectFrom('produto_localizacoes')
-      .select(['id', 'origem', 'localizacao'])
-      .where('produto_id', '=', produtoId)
-      .execute();
-    const jaTemDoWms = existentes.some((l) => l.origem === 'wms');
-    if (jaTemDoWms) continue;
-
-    const jaTemMesma = existentes.some((l) => l.localizacao === localizacao);
-    if (jaTemMesma) {
-      // Atualiza a quantidade da posição importada.
-      await ctx.db
-        .updateTable('produto_localizacoes')
-        .set({ atualizado_em: new Date() })
-        .where('produto_id', '=', produtoId)
-        .where('localizacao', '=', localizacao)
-        .execute()
-        .catch(() => undefined);
-      continue;
-    }
-
-    await ctx.db
-      .insertInto('produto_localizacoes')
-      .values({
-        empresa_id: empresaId,
-        produto_id: produtoId,
-        integracao_id: integracaoId ?? null,
-        localizacao,
-        quantidade: 0,
-        quantidade_reservada: 0,
-        principal: true,
-        origem: 'bling',
-      })
-      .onConflict((oc) =>
-        oc.columns(['produto_id', 'deposito_id', 'localizacao']).doUpdateSet({
-          atualizado_em: new Date(),
-        }),
-      )
-      .execute()
-      .catch(() => undefined);
-  }
-}
-
-async function syncProdutos(
-  ctx: WorkerContext,
-  client: BlingClient,
-  empresaId: string,
-  contadores: Contadores,
-  registrarErro: (m: string) => void,
-  integracaoId?: string,
-): Promise<BlingProduto[]> {
-  const produtos: BlingProduto[] = [];
-  let pagina = 1;
-  for (;;) {
-    let lote: BlingProduto[] = [];
-    try {
-      const page = await client.data<BlingProduto[]>('/produtos', {
-        query: { pagina, limite: PAGINA, criterio: 5 },
-      });
-      lote = Array.isArray(page) ? page : [];
-    } catch (error) {
-      registrarErro(`produtos (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`);
-      break;
-    }
-    produtos.push(...lote);
-    if (lote.length < PAGINA) break;
-    pagina += 1;
-    if (pagina > 200) break; // limite defensivo
-  }
-
-  // Grava em lote: um SELECT + INSERT por produto fazia ~12 mil queries em 6 mil
-  // itens. O upsert em lote resolve a performance e cobre o mesmo resultado.
-  const LOTE_GRAVACAO = 200;
-  for (let inicio = 0; inicio < produtos.length; inicio += LOTE_GRAVACAO) {
-    const lote = produtos.slice(inicio, inicio + LOTE_GRAVACAO);
-    const valores = lote.map((produto) => {
-      const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
-      const imagens = imagensDoProduto(produto);
-      return {
-        empresa_id: empresaId,
-        integracao_id: integracaoId ?? null,
-        id_bling: produto.id,
-        codigo,
-        nome: produto.nome,
-        tipo: produto.tipo || 'P',
-        situacao: produto.situacao || 'A',
-        formato: produto.formato || 'S',
-        unidade: produto.unidade ?? null,
-        gtin: produto.gtin ?? null,
-        preco: produto.preco ?? null,
-        preco_custo: produto.precoCusto ?? null,
-        ncm: produto.tributacao?.ncm ?? null,
-        categoria_id: produto.categoria?.id ?? null,
-        // Foto principal: a primeira do Bling.
-        imagem_url: imagens[0]?.url ?? null,
-        descricao_curta: produto.descricaoCurta ?? null,
-        descricao_complementar: produto.descricaoComplementar ?? null,
-        // Primeira localização vinda do Bling. O WMS é a fonte da verdade: se
-        // já houver uma localização definida aqui, ela não é sobrescrita.
-        localizacao_wms: localizacaoDoProduto(produto),
-        estoque_minimo: produto.estoque?.minimo ?? 0,
-        estoque_maximo: produto.estoque?.maximo ?? 0,
-        atualizado_em: new Date(),
-        // Guarda para a gravação das imagens (fora do insert do produto).
-        _imagens: imagens,
-        _localizacao: localizacaoDoProduto(produto),
-      };
-    });
-    try {
-      await ctx.db
-        .insertInto('produtos')
-        .values(valores.map(({ _imagens, _localizacao, ...linha }) => linha))
-        .onConflict((oc) =>
-          oc.columns(['empresa_id', 'integracao_id', 'id_bling']).doUpdateSet((eb) => ({
-            codigo: eb.ref('excluded.codigo'),
-            nome: eb.ref('excluded.nome'),
-            tipo: eb.ref('excluded.tipo'),
-            situacao: eb.ref('excluded.situacao'),
-            formato: eb.ref('excluded.formato'),
-            unidade: eb.ref('excluded.unidade'),
-            gtin: eb.ref('excluded.gtin'),
-            preco: eb.ref('excluded.preco'),
-            preco_custo: eb.ref('excluded.preco_custo'),
-            ncm: eb.ref('excluded.ncm'),
-            categoria_id: eb.ref('excluded.categoria_id'),
-            // A foto do Bling só entra se ainda não houver uma no WMS: uma foto
-            // trocada manualmente não deve ser perdida na sincronização.
-            imagem_url: sql<string | null>`coalesce(${sql.ref('produtos.imagem_url')}, ${sql.ref('excluded.imagem_url')})`,
-            descricao_curta: eb.ref('excluded.descricao_curta'),
-            descricao_complementar: eb.ref('excluded.descricao_complementar'),
-            // A localização no WMS é a fonte da verdade: a do Bling é só o ponto
-            // de partida. Se já houver uma location definida manualmente, ela
-            // NÃO pode ser sobrescrita a cada sincronização.
-            localizacao_wms: sql<string | null>`coalesce(${sql.ref('produtos.localizacao_wms')}, ${sql.ref('excluded.localizacao_wms')})`,
-            estoque_minimo: eb.ref('excluded.estoque_minimo'),
-            estoque_maximo: eb.ref('excluded.estoque_maximo'),
-            atualizado_em: eb.ref('excluded.atualizado_em'),
-          })),
-        )
-        .execute();
-      contadores.produtos += lote.length;
-      await gravarImagensELocalizacoes(ctx, empresaId, integracaoId, lote, valores);
-    } catch (error) {
-      // Um lote inteiro falhou: registra o erro e refaz item a item para isolar
-      // o produto problemático em vez de perder todos os outros.
-      const mensagem = error instanceof Error ? error.message : String(error);
-      registrarErro(`lote de produtos (${lote.length} itens): ${mensagem}`);
-      for (const produto of lote) {
-        try {
-          const codigo = produto.codigo?.trim() || `BLING-${produto.id}`;
-          const existente = await ctx.db
-            .selectFrom('produtos')
-            .select('id')
-            .where('empresa_id', '=', empresaId)
-            .where('id_bling', '=', produto.id)
-            .where('integracao_id', '=', integracaoId ?? null)
-            .executeTakeFirst();
-          const linha = {
-            id_bling: produto.id,
-            codigo,
-            nome: produto.nome,
-            tipo: produto.tipo || 'P',
-            situacao: produto.situacao || 'A',
-            formato: produto.formato || 'S',
-            unidade: produto.unidade ?? null,
-            gtin: produto.gtin ?? null,
-            preco: produto.preco ?? null,
-            preco_custo: produto.precoCusto ?? null,
-            ncm: produto.tributacao?.ncm ?? null,
-            categoria_id: produto.categoria?.id ?? null,
-            imagem_url: imagensDoProduto(produto)[0]?.url ?? null,
-            descricao_curta: produto.descricaoCurta ?? null,
-            descricao_complementar: produto.descricaoComplementar ?? null,
-            localizacao_wms: produto.estoque?.localizacao?.trim() || null,
-            estoque_minimo: produto.estoque?.minimo ?? 0,
-            estoque_maximo: produto.estoque?.maximo ?? 0,
-            atualizado_em: new Date(),
-          };
-          if (existente) {
-            await ctx.db.updateTable('produtos').set(linha).where('id', '=', existente.id).execute();
-          } else {
-            await ctx.db
-              .insertInto('produtos')
-              .values({ empresa_id: empresaId, integracao_id: integracaoId ?? null, ...linha })
-              .execute();
-          }
-          contadores.produtos += 1;
-        } catch (errorIndividual) {
-          registrarErro(
-            `produto ${produto.id}: ${errorIndividual instanceof Error ? errorIndividual.message : String(errorIndividual)}`,
-          );
-        }
-      }
-    }
-  }
-  return produtos;
-}
-
-async function syncEstruturas(
-  ctx: WorkerContext,
-  client: BlingClient,
-  empresaId: string,
-  produtos: BlingProduto[],
-  contadores: Contadores,
-  registrarErro: (m: string) => void,
-  integracaoId?: string,
-) {
-  const kits = produtos.filter((p) => p.formato === 'E');
-  for (const kit of kits) {
-    let estrutura: BlingEstrutura | null = null;
-    try {
-      estrutura = await client.data<BlingEstrutura>(`/produtos/estruturas/${kit.id}`);
-    } catch (error) {
-      if (isBlingApiError(error) && error.statusCode === 404) continue;
-      registrarErro(`estrutura ${kit.id}: ${error instanceof Error ? error.message : String(error)}`);
-      continue;
-    }
-    if (!estrutura?.componentes?.length) continue;
-
-    try {
-      const pai = await ctx.db
-        .selectFrom('produtos')
-        .select('id')
-        .where('empresa_id', '=', empresaId)
-        .where('id_bling', '=', kit.id)
-            .where('integracao_id', '=', integracaoId ?? null)
-        .executeTakeFirst();
-      if (!pai) continue;
-
-      await ctx.db.deleteFrom('produto_composicoes').where('produto_pai_id', '=', pai.id).execute();
-
-      // Produto com composição é separado item a item no coletor.
-      await ctx.db
-        .updateTable('produtos')
-        .set({ modo_separacao: 'kit', atualizado_em: new Date() })
-        .where('id', '=', pai.id)
-        .execute();
-
-      let componentesDoKit = 0;
-      for (const componente of estrutura.componentes) {
-        const componenteId = componente.produto?.id;
-        if (!componenteId) continue;
-        const filho = await ctx.db
-          .selectFrom('produtos')
-          .select('id')
-          .where('empresa_id', '=', empresaId)
-          .where('id_bling', '=', componenteId)
-            .where('integracao_id', '=', integracaoId ?? null)
-          .executeTakeFirst();
-        if (!filho) continue; // componente ainda não sincronizado
-        await ctx.db
-          .insertInto('produto_composicoes')
-          .values({
-            produto_pai_id: pai.id,
-            componente_id: filho.id,
-            quantidade: componente.quantidade ?? 1,
-            tipo_estoque: estrutura.tipoEstoque ?? 'F',
-            lancamento_estoque: estrutura.lancamentoEstoque ?? 'A',
-          })
-          .onConflict((oc) =>
-            oc
-              .columns(['produto_pai_id', 'componente_id'])
-              .doUpdateSet({ quantidade: componente.quantidade ?? 1 }),
-          )
-          .execute();
-        componentesDoKit += 1;
-      }
-      contadores.kits += 1;
-      contadores.componentes += componentesDoKit;
-    } catch (error) {
-      registrarErro(`composição ${kit.id}: ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
 }
 
@@ -690,7 +338,7 @@ async function syncSaldos(
   ctx: WorkerContext,
   client: BlingClient,
   empresaId: string,
-  produtos: BlingProduto[],
+  produtos: Pick<BlingProduto, 'id'>[],
   contadores: Contadores,
   registrarErro: (m: string) => void,
   integracaoId?: string,
@@ -705,6 +353,7 @@ async function syncSaldos(
       });
       saldos = Array.isArray(resposta) ? resposta : [];
     } catch (error) {
+      propagarFalhaCritica(error);
       registrarErro(`saldos (lote ${i / LOTE_SALDOS + 1}): ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
@@ -719,7 +368,7 @@ async function syncSaldos(
           })
           .where('empresa_id', '=', empresaId)
           .where('id_bling', '=', saldo.produto.id)
-            .where('integracao_id', '=', integracaoId ?? null)
+          .where('integracao_id', '=', integracaoId ?? null)
           .execute();
         contadores.saldos += 1;
       } catch (error) {
@@ -751,6 +400,7 @@ async function listarLojasMercadoLivre(
       });
       canais = Array.isArray(resposta) ? resposta : [];
     } catch (error) {
+      propagarFalhaCritica(error);
       registrarErro(
         `canais de venda (página ${pagina}): ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -790,12 +440,7 @@ async function syncAnuncios(
   // O endpoint /anuncios exige idLoja (o canal de venda). Descobrimos o da
   // integração Mercado Livre; sem ele a API recusa a listagem.
   const lojas = await listarLojasMercadoLivre(client, registrarErro);
-  if (!lojas.length) {
-    registrarErro(
-      'anúncios: nenhuma loja (canal de venda) da integração Mercado Livre encontrada no Bling.',
-    );
-    return;
-  }
+  if (!lojas.length) return;
 
   // O Bling só devolve anúncios da loja (idLoja) solicitada, então percorremos
   // cada loja Mercado Livre e paginamos dentro dela.
@@ -827,6 +472,7 @@ async function syncAnuncios(
         });
         anuncios = Array.isArray(resposta) ? resposta : [];
       } catch (error) {
+        propagarFalhaCritica(error);
         registrarErro(
           `anúncios (loja ${idLoja}, página ${pagina}): ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -844,9 +490,12 @@ async function syncAnuncios(
         }
         let produtoBlingId: number | undefined;
         try {
-          const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`);
+          const detalhe = await client.data<BlingAnuncioDetalhe>(`/anuncios/${anuncio.id}`, {
+            query: { tipoIntegracao: 'MercadoLivre', idLoja },
+          });
           produtoBlingId = detalhe?.produto?.id;
         } catch (error) {
+          propagarFalhaCritica(error);
           registrarErro(
             `anúncio ${anuncio.id}: ${error instanceof Error ? error.message : String(error)}`,
           );
@@ -876,7 +525,7 @@ async function syncAnuncios(
               atualizado_em: new Date(),
             })
             .onConflict((oc) =>
-              oc.columns(['mlb_id', 'sku']).doUpdateSet({
+              oc.columns(['empresa_id', 'integracao_id', 'mlb_id', 'sku']).doUpdateSet({
                 produto_id: produto.id,
                 integracao_id: integracaoId ?? null,
                 atualizado_em: new Date(),
@@ -889,6 +538,7 @@ async function syncAnuncios(
           const mlbsDoProduto = await ctx.db
             .selectFrom('mlb_sku_map')
             .select('mlb_id')
+            .where('empresa_id', '=', empresaId)
             .where('produto_id', '=', produto.id)
             .execute();
           await ctx.db

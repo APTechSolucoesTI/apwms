@@ -12,6 +12,7 @@ import { createDb } from '@wms/db';
 import { Redis } from 'ioredis';
 import { createQueues } from '@wms/db';
 import { registerBling } from './modules/bling.js';
+import { registerEstoque } from './modules/estoque.js';
 import { registerMl } from './modules/ml.js';
 import { registerWebhooks } from './modules/webhooks.js';
 import { registerSeparacao } from './modules/separacao.js';
@@ -46,7 +47,7 @@ export async function buildApp(config: ApiEnv = readEnv()) {
   const db = createDb(config.DATABASE_URL);
   const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1 });
   redis.on('error', () => app.log.warn('Conexão com Redis indisponível.'));
-  const queueResources = createQueues(config.REDIS_URL);
+  const queueResources = createQueues(config.REDIS_URL, true);
 
   const r = { db, redis, io: null as unknown as Resources['io'], queues: queueResources.queues, env: config };
 
@@ -106,6 +107,7 @@ export async function buildApp(config: ApiEnv = readEnv()) {
   );
 
   registerBling(app, r);
+  registerEstoque(app, r.db);
   registerMl(app, r);
   registerWebhooks(app, r);
   registerSeparacao(app, r);

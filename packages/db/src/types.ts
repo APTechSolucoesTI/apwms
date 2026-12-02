@@ -88,6 +88,7 @@ export interface Produtos {
   imagem_url: Nullable<string>;
   descricao_curta: Nullable<string>;
   descricao_complementar: Nullable<string>;
+  localizacao_bling: Nullable<string>;
   localizacao_wms: Nullable<string>;
   modo_separacao: WithDefault<string>;
   orientacao_medida: Nullable<string>;
@@ -95,6 +96,8 @@ export interface Produtos {
   saldo_virtual: WithDefault<number>;
   estoque_minimo: WithDefault<number>;
   estoque_maximo: WithDefault<number>;
+  sincronizado_catalogo_em: Nullable<Date>;
+  sincronizado_estrutura_em: Nullable<Date>;
   atualizado_em: Generated<Date>;
   criado_em: Generated<Date>;
 }
@@ -181,6 +184,7 @@ export interface IntegracaoBling {
   empresa_bling_id: Nullable<string>;
   /** Nome da empresa no Bling, preenchido no callback. */
   empresa_bling_nome: Nullable<string>;
+  carga_catalogo_desde: Nullable<Date>;
   conectado_em: Nullable<Date>;
   atualizado_em: Generated<Date>;
 }
@@ -202,6 +206,8 @@ export interface IntegracaoMl {
 
 export interface ProdutoLocalizacoes {
   id: Generated<string>;
+  bin_id: Nullable<string>;
+  quantidade_validada: WithDefault<boolean>;
   empresa_id: Required<string>;
   produto_id: Required<string>;
   integracao_id: Nullable<string>;
@@ -212,6 +218,31 @@ export interface ProdutoLocalizacoes {
   principal: WithDefault<boolean>;
   origem: WithDefault<string>;
   observacao: Nullable<string>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface EstoqueLocais {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  parent_id: Nullable<string>;
+  nome: Required<string>;
+  tipo: Required<string>;
+  ativo: WithDefault<boolean>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export interface EstoqueBins {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  local_id: Required<string>;
+  codigo: Required<string>;
+  nome: Required<string>;
+  etiqueta: Nullable<string>;
+  ativo: WithDefault<boolean>;
+  ordem_coleta: WithDefault<number>;
+  capacidade: Nullable<number>;
   criado_em: Generated<Date>;
   atualizado_em: Generated<Date>;
 }
@@ -328,6 +359,8 @@ export interface SchemaMigrations {
 }
 
 export interface DB {
+  estoque_locais: EstoqueLocais;
+  estoque_bins: EstoqueBins;
   empresas: Empresas;
   usuarios: Usuarios;
   empresa_usuarios: EmpresaUsuarios;

@@ -18,19 +18,15 @@ export const envSchema = z.object({
   APP_URL: z.url().default('http://localhost:8080'),
   LOG_LEVEL: z.string().default('info'),
   STORAGE_DIR: z.string().default('./.data/storage').transform(resolveWorkspacePath),
-  /**
-   * Intervalo da sincronização periódica de segurança. O caminho principal é o
-   * webhook do Bling; esta rotina cobre o caso de o webhook não estar
-   * cadastrado. O padrão é generoso porque o Bling limita a 3 requisições por
-   * segundo — sincronizar mais que isso só gera 429.
-   */
+  BLING_REQUESTS_ENABLED: z.stringbool().default(false),
+  /** Intervalo da reconciliação incremental de produtos. */
   WORKER_SYNC_EVERY_SECONDS: z.coerce.number().int().positive().default(3600),
   /**
-   * Orçamento diário de requisições ao Bling, por token. O cliente da Nadel
+   * Orçamento diário de requisições ao Bling, por conta. O cliente da Nadel
    * usa a mesma API em outros sistemas: este teto impede que uma sincronização
    * pesada consuma o limite do dia e derrube as outras integrações.
    */
-  BLING_ORCAMENTO_DIARIO: z.coerce.number().int().positive().default(8000),
+  BLING_ORCAMENTO_DIARIO: z.coerce.number().int().min(1).max(120_000).default(1000),
 });
 
 export type WorkerEnv = z.infer<typeof envSchema>;

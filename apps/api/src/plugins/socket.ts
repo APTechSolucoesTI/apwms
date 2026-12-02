@@ -3,7 +3,9 @@ import { Server } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { Redis } from 'ioredis';
 import { socketRedisKey } from '@wms/shared';
-import { contextForToken } from '../plugins/auth.js';
+import { z } from 'zod';
+import type { RequestContext } from '../authz/context.js';
+import { contextForSessionHash, contextForToken, sessionRoom } from './auth.js';
 import type { Resources } from '../modules/resources.js';
 
 /**
@@ -35,19 +37,43 @@ export function installSocket(app: FastifyInstance, r: Resources): Server {
   });
 
   io.on('connection', (socket) => {
-    const ctx = socket.data.ctx as { empresaId: string; userId: string };
+    const ctx = socket.data.ctx as RequestContext | undefined;
     if (!ctx?.empresaId) {
       socket.disconnect(true);
       return;
     }
-    socket.join(`empresa:${ctx.empresaId}`);
-    socket.join(`usuario:${ctx.userId}`);
+    const { empresaId, userId, sessionHash, ip, requestId } = ctx;
+    socket.join(`empresa:${empresaId}`);
+    socket.join(`usuario:${userId}`);
+    socket.join(sessionRoom(sessionHash));
 
-    socket.on('remessa:entrar', (remessaId: unknown) => {
-      if (typeof remessaId === 'string' && remessaId.length > 0) socket.join(`remessa:${remessaId}`);
+    async function sessaoVigente() {
+      if (!socket.connected) return false;
+      const atual = await contextForSessionHash(r.db, sessionHash, ip, requestId).catch(() => null);
+      if (!atual || atual.empresaId !== empresaId) socket.disconnect(true);
+      return socket.connected;
+    }
+
+    // Sessões longas também recebem eventos sem enviar mensagens ao servidor.
+    const timer = setInterval(() => void sessaoVigente(), 60_000).unref();
+    socket.once('disconnect', () => clearInterval(timer));
+
+    socket.on('remessa:entrar', async (remessaId: unknown) => {
+      const parsed = z.uuid().safeParse(remessaId);
+      if (!parsed.success || !(await sessaoVigente())) return;
+      try {
+        const remessa = await r.db.selectFrom('remessas_full').select('id')
+          .where('id', '=', parsed.data)
+          .where('empresa_id', '=', empresaId)
+          .executeTakeFirst();
+        if (remessa && socket.connected) await socket.join(`remessa:${remessa.id}`);
+      } catch (error) {
+        app.log.warn({ err: error, socketId: socket.id }, 'Falha ao autorizar sala de remessa');
+      }
     });
     socket.on('remessa:sair', (remessaId: unknown) => {
-      if (typeof remessaId === 'string' && remessaId.length > 0) socket.leave(`remessa:${remessaId}`);
+      const parsed = z.uuid().safeParse(remessaId);
+      if (parsed.success) socket.leave(`remessa:${parsed.data.toLowerCase()}`);
     });
   });
 

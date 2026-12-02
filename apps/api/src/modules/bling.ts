@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { requireAdmin, requireEmpresa, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
-import { decryptSecret, encryptSecret } from '@wms/db';
+import { BlingRateLimiter, BlingThrottleError, blingRateScope, decryptSecret, encryptSecret, recordBlingThrottle, sql, type DB } from '@wms/db';
+import type { Expression, ExpressionBuilder, SqlBool, Transaction } from 'kysely';
 
 const connectSchema = z.object({
   /** Nome da conexão: identifica a unidade (ex.: Nadel CNC, Nadel Pneumática). */
@@ -10,6 +12,33 @@ const connectSchema = z.object({
   client_id: z.string().min(1),
   client_secret: z.string().min(1),
 });
+
+async function fetchBling(limiter: BlingRateLimiter, url: string | URL, init: RequestInit) {
+  try {
+    await limiter.take();
+    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
+    if (response.status === 429) throw await recordBlingThrottle(response, limiter);
+    return response;
+  } catch (error) {
+    if (error instanceof BlingThrottleError) {
+      throw new ApiError(429, 'bling_rate_limit', error.message);
+    }
+    throw error;
+  }
+}
+
+function solicitarCargaCompleta(r: Resources, empresaId: string, integracaoId: string) {
+  return r.queues['wms-sync-bling'].add(
+    'sync', { empresaId, integracaoId, modo: 'completo' },
+    { attempts: 1, deduplication: { id: `catalogo-${integracaoId}` } },
+  );
+}
+
+function exigirBlingHabilitado(r: Resources) {
+  if (!r.env.BLING_REQUESTS_ENABLED) {
+    throw new ApiError(503, 'bling_pausado', 'As chamadas do WMS ao Bling estão pausadas.');
+  }
+}
 
 export function registerBling(app: FastifyInstance, r: Resources) {
   /**
@@ -113,6 +142,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     return {
       conexoes,
       catalogo,
+      chamadas_habilitadas: r.env.BLING_REQUESTS_ENABLED,
       // Compatibilidade com a tela anterior: a primeira conexão é a principal.
       conectado: conexoes.some((item) => item.conectado),
       tem_credenciais: conexoes.some((item) => item.tem_credenciais),
@@ -145,10 +175,16 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   app.delete('/api/integrations/bling/:id', async (req) => {
     const c = requireAdmin(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const comCatalogo = await r.db.selectFrom('produtos').select('id')
+      .where('integracao_id', '=', id).where('empresa_id', '=', c.empresaId).executeTakeFirst();
+    if (comCatalogo) {
+      throw new ApiError(409, 'catalogo_existente', 'Esta conexão possui produtos vinculados. Revise o catálogo antes de remover a conexão.');
+    }
     const removida = await r.db
       .deleteFrom('integracao_bling')
       .where('id', '=', id)
       .where('empresa_id', '=', c.empresaId)
+      .where('encrypted_access_token', 'is', null)
       .returning('id')
       .executeTakeFirst();
     if (!removida) throw new ApiError(404, 'not_found', 'Conexão Bling não encontrada.');
@@ -193,40 +229,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
   app.post('/api/integrations/bling/connect', async (req) => {
     const c = requireAdmin(req.ctx);
+    exigirBlingHabilitado(r);
     const b = connectSchema.parse(req.body);
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
-
-    // Valida as credenciais antes de salvar: o Bling responde invalid_client quando
-    // client_id e client_secret estão trocados ou incorretos. Sem esta checagem o
-    // sistema aceitaria credenciais inválidas e só falharia depois, no callback.
-    const basicAuth = Buffer.from(`${b.client_id}:${b.client_secret}`).toString('base64');
-    const validacao = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: '1.0',
-        Authorization: `Basic ${basicAuth}`,
-      },
-      body: new URLSearchParams({ grant_type: 'authorization_code', code: 'validacao' }),
-    });
-    if (!validacao.ok) {
-      const corpo = await validacao.text();
-      let mensagem = corpo.slice(0, 300);
-      try {
-        const erro = JSON.parse(corpo) as { error?: { description?: string; message?: string } };
-        mensagem = erro.error?.description ?? erro.error?.message ?? mensagem;
-      } catch {
-        /* mantém o corpo bruto */
-      }
-      // invalid_grant significa credenciais válidas: só o código de autorização é inválido.
-      const credenciaisOk = /invalid_grant/i.test(corpo);
-      if (!credenciaisOk)
-        throw new ApiError(
-          400,
-          'credenciais_invalidas',
-          `O Bling recusou o Client ID ou o Client Secret. Verifique se não foram trocados. (${mensagem})`,
-        );
-    }
 
     // Salva o client_secret criptografado associado ao client_id para usar no callback.
     // A chave da conexão é o NOME: cada unidade da Nadel tem sua própria conta no
@@ -240,17 +245,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .executeTakeFirst();
 
     let integracaoId: string;
+    const encryptedClientSecret = encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
     if (existente) {
       integracaoId = existente.id;
-      await r.db
-        .updateTable('integracao_bling')
-        .set({
-          client_id: b.client_id,
-          encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
-          atualizado_em: agora,
-        })
-        .where('id', '=', existente.id)
-        .execute();
     } else {
       const criada = await r.db
         .insertInto('integracao_bling')
@@ -258,7 +255,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           empresa_id: c.empresaId,
           nome: b.nome,
           client_id: b.client_id,
-          encrypted_client_secret: encryptSecret(b.client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY),
+          encrypted_client_secret: encryptedClientSecret,
           atualizado_em: agora,
         })
         .returning('id')
@@ -266,12 +263,10 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       integracaoId = criada.id;
     }
 
-    // O state leva o id da integração e o client_id (base64) para que o callback
-    // funcione mesmo sem cookie de sessão (o navegador pode não enviar o cookie
-    // ao voltar do Bling) e ainda assim saiba qual empresa e credencial usar.
-    const state = Buffer.from(
-      JSON.stringify({ integracaoId: integracaoId, clientId: b.client_id }),
-    ).toString('base64url');
+    const state = randomBytes(32).toString('base64url');
+    await r.redis.setex(`wms:oauth:bling:${state}`, 600, JSON.stringify({
+      integracaoId, empresaId: c.empresaId, userId: c.userId, clientId: b.client_id, encryptedClientSecret,
+    }));
 
     const url = new URL('https://www.bling.com.br/Api/v3/oauth/authorize');
     url.searchParams.set('response_type', 'code');
@@ -281,32 +276,36 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     return { authorizeUrl: url.toString(), redirectUri };
   });
 
-  app.get('/api/integrations/bling/callback', async (req) => {
-    const query = z.object({ code: z.string(), state: z.string().optional() }).parse(req.query);
-
-    // O state carrega { integracaoId, clientId } em base64url. Usamos a integração
-    // para recuperar empresa e credencial: assim o callback funciona mesmo sem
-    // cookie de sessão (o navegador pode não enviá-lo ao voltar do Bling).
-    const state = z
-      .object({ integracaoId: z.string().uuid(), clientId: z.string().min(1) })
-      .parse(
-        JSON.parse(
-          Buffer.from(query.state ?? '', 'base64url').toString('utf8') || '{}',
-        ) as unknown,
-      );
+  app.get('/api/integrations/bling/callback', async (req, reply) => {
+    const c = requireAdmin(req.ctx);
+    exigirBlingHabilitado(r);
+    const query = z.object({ code: z.string().min(1), state: z.string().regex(/^[\w-]{43}$/) }).parse(req.query);
+    const rawState = await r.redis.getdel(`wms:oauth:bling:${query.state}`);
+    if (!rawState) throw new ApiError(400, 'oauth_state', 'Autorização expirada. Conecte novamente.');
+    const state = z.object({
+      integracaoId: z.string().uuid(), clientId: z.string().min(1), encryptedClientSecret: z.string().min(1),
+      empresaId: z.string().uuid(), userId: z.string().uuid(),
+    }).parse(JSON.parse(rawState) as unknown);
+    if (state.empresaId !== c.empresaId || state.userId !== c.userId) {
+      throw new ApiError(403, 'oauth_state', 'Inicie a autorização com esta sessão.');
+    }
 
     const existente = await r.db
       .selectFrom('integracao_bling')
       .selectAll()
       .where('id', '=', state.integracaoId)
+      .where('empresa_id', '=', state.empresaId)
       .executeTakeFirst();
-    if (!existente || !existente.encrypted_client_secret) {
+    if (!existente) {
       throw new ApiError(400, 'integracao_nao_encontrada', 'Integração Bling não encontrada. Conecte novamente.');
     }
     const empresaId = existente.empresa_id;
     const clientId = state.clientId;
+    const limiter = new BlingRateLimiter(
+      r.redis, blingRateScope(existente.empresa_bling_id, existente.id), r.env.BLING_ORCAMENTO_DIARIO,
+    );
 
-    const clientSecret = decryptSecret(existente.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
+    const clientSecret = decryptSecret(state.encryptedClientSecret, r.env.CREDENTIALS_ENCRYPTION_KEY);
 
     const redirectUri = new URL('/api/integrations/bling/callback', r.env.APP_URL).href;
 
@@ -319,18 +318,18 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
 
-    const tokenResponse = await fetch(tokenUrl, {
+    const tokenResponse = await fetchBling(limiter, tokenUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: '1.0',
+        'enable-jwt': '1',
         Authorization: `Basic ${basicAuth}`,
       },
       body: params,
     });
 
     if (!tokenResponse.ok) {
-      const errorText = await tokenResponse.text();
       // Registra a falha para aparecer na tela de integrações.
       await r.db
         .insertInto('sincronizacao_log')
@@ -339,14 +338,14 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           provedor: 'bling',
           tipo: 'oauth',
           status: 'erro',
-          erro: `Troca de código por token falhou (HTTP ${tokenResponse.status}): ${errorText.slice(0, 500)}`,
+          erro: `Troca de código por token falhou (HTTP ${tokenResponse.status}).`,
         })
         .execute()
         .catch(() => undefined);
       throw new ApiError(
         400,
         'oauth_error',
-        `O Bling recusou a troca do código (HTTP ${tokenResponse.status}). ${errorText.slice(0, 300)}`,
+        `O Bling recusou a troca do código (HTTP ${tokenResponse.status}).`,
       );
     }
 
@@ -354,6 +353,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
+      scope?: string;
     };
     const accessToken: string = tokenData.access_token ?? '';
     const refreshToken: string | null = tokenData.refresh_token ?? null;
@@ -364,7 +364,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     let empresaBlingId: string | null = null;
     let empresaBlingNome: string | null = null;
     try {
-      const empresaBling = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
+      const empresaBling = await fetchBling(limiter, 'https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
         headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
       });
       if (empresaBling.ok) {
@@ -376,8 +376,15 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         empresaBlingId = String(empresaJson.data?.id ?? empresaJson.id ?? '') || null;
         empresaBlingNome = (empresaJson.data?.nome ?? empresaJson.nome ?? '') || null;
       }
-    } catch {
-      // Ignora falha ao buscar empresa, continua sem company_id
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(502, 'bling_identity', 'Não foi possível consultar a conta Bling. Autorize novamente.');
+    }
+    if (!empresaBlingId) {
+      throw new ApiError(502, 'bling_identity', 'O Bling não retornou a identidade da conta. Autorize novamente.');
+    }
+    if (existente.empresa_bling_id && empresaBlingId !== existente.empresa_bling_id) {
+      throw new ApiError(409, 'empresa_bling_divergente', 'Autorize a mesma conta Bling vinculada ao catálogo desta conexão.');
     }
 
     const agora = new Date();
@@ -385,12 +392,15 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     await r.db
       .updateTable('integracao_bling')
       .set({
+        client_id: clientId,
+        encrypted_client_secret: state.encryptedClientSecret,
         encrypted_access_token: encryptSecret(accessToken, r.env.CREDENTIALS_ENCRYPTION_KEY),
         encrypted_refresh_token: refreshToken
           ? encryptSecret(refreshToken, r.env.CREDENTIALS_ENCRYPTION_KEY)
           : existente.encrypted_refresh_token,
+        escopos: tokenData.scope?.split(/\s+/).filter(Boolean) ?? existente.escopos,
         empresa_bling_id: empresaBlingId,
-        empresa_bling_nome: empresaBlingNome,
+        empresa_bling_nome: empresaBlingNome ?? existente.empresa_bling_nome,
         // conectado_em é o momento da autorização (a tela mostra "Autorizado em ...").
         // A expiração do token é outra informação e fica em atualizado_em.
         conectado_em: agora,
@@ -409,29 +419,8 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     // Dispara sincronização automática de produtos, estoque, estrutura e anúncios
     // apenas desta conexão: as outras unidades têm catálogos separados.
-    const job = await r.queues['wms-sync-bling'].add(
-      'sync',
-      { empresaId, integracaoId: state.integracaoId },
-      { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
-    );
-
-    return new Response(
-      `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>Bling conectado</title></head>
-<body style="font-family:system-ui,sans-serif;padding:2rem;text-align:center">
-  <h2>✅ Bling conectado com sucesso!</h2>
-  <p>Conexão <strong>${existente.nome}</strong>${empresaBlingNome ? ` (${empresaBlingNome})` : ''} autorizada.</p>
-  <p>A sincronização de produtos, kits, estoque e anúncios Mercado Livre foi iniciada automaticamente.</p>
-  <p>Job de sincronização: <code>${job.id}</code></p>
-  <p><a href="/_app/settings/integracao">Ver o status da sincronização</a></p>
-</body>
-</html>`,
-      {
-        status: 200,
-        headers: { 'content-type': 'text/html; charset=utf-8' },
-      },
-    );
+    if (!existente.conectado_em) await solicitarCargaCompleta(r, empresaId, state.integracaoId);
+    return reply.redirect('/settings/integracao');
   });
 
   /**
@@ -441,6 +430,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
    */
   app.post('/api/integrations/bling/diagnostico', async (req) => {
     const c = requireAdmin(req.ctx);
+    exigirBlingHabilitado(r);
     const { integracaoId } = z
       .object({ integracaoId: z.string().uuid().optional() })
       .parse(req.body ?? {});
@@ -462,119 +452,23 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         `A conta "${row.nome}" ainda não foi autorizada no Bling. Clique em "Conectar" e autorize.`,
       );
 
-    const clientSecret = decryptSecret(row.encrypted_client_secret, r.env.CREDENTIALS_ENCRYPTION_KEY);
-    const accessToken = decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
-    const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
-
-    const blingHeaders = {
-      Authorization: `Bearer ${accessToken}`,
+    const limiter = new BlingRateLimiter(
+      r.redis, blingRateScope(row.empresa_bling_id, row.id), r.env.BLING_ORCAMENTO_DIARIO,
+    );
+    const headers = {
+      Authorization: 'Bearer ' + decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY),
       Accept: 'application/json',
     };
-
-    // 1) Testa o access_token atual
-    const empresaResponse = await fetch('https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', {
-      headers: blingHeaders,
-    });
-
-    // 2) Testa a listagem de produtos (o que a sincronização usa)
-    const produtosResponse = await fetch(
-      'https://api.bling.com.br/Api/v3/produtos?pagina=1&limite=1&criterio=5',
-      { headers: blingHeaders },
-    );
-    const produtosTexto = await produtosResponse.text();
-
-    const diagnostico: Record<string, unknown> = {
+    const empresa = await fetchBling(limiter, 'https://api.bling.com.br/Api/v3/empresas/me/dados-basicos', { headers });
+    const produtos = empresa.ok
+      ? await fetchBling(limiter, 'https://api.bling.com.br/Api/v3/produtos?pagina=1&limite=1', { headers })
+      : undefined;
+    return {
       conexao: row.nome,
-      access_token_valido: empresaResponse.ok,
-      empresa_status: empresaResponse.status,
-      produtos_status: produtosResponse.status,
-      produtos_retorno: produtosTexto.slice(0, 300),
-      empresa_retorno: await empresaResponse.text().then((t) => t.slice(0, 300)),
+      access_token_valido: empresa.ok,
+      empresa_status: empresa.status,
+      produtos_status: produtos?.status ?? null,
     };
-
-    // 3) Testa os demais endpoints da sincronização. Sem isso, uma falha em
-    // canais de venda / anúncios / saldos aparece só como "0 anúncios" na tela.
-    const testar = async (nome: string, url: string) => {
-      try {
-        const resposta = await fetch(url, { headers: blingHeaders });
-        const texto = await resposta.text();
-        diagnostico[`${nome}_status`] = resposta.status;
-        diagnostico[`${nome}_retorno`] = texto.slice(0, 400);
-        return { status: resposta.status, texto };
-      } catch (error) {
-        diagnostico[`${nome}_status`] = 'erro';
-        diagnostico[`${nome}_retorno`] = error instanceof Error ? error.message : String(error);
-        return { status: 0, texto: '' };
-      }
-    };
-
-    await testar('depositos', 'https://api.bling.com.br/Api/v3/depositos?limite=1');
-
-    const canais = await testar(
-      'canais_venda',
-      'https://api.bling.com.br/Api/v3/canais-venda?pagina=1&limite=100',
-    );
-    // O /anuncios exige idLoja: usamos a primeira loja Mercado Livre encontrada.
-    let idLoja: number | undefined;
-    try {
-      const lista = JSON.parse(canais.texto) as {
-        data?: { id?: number; tipo?: string; descricao?: string; situacao?: number }[];
-      };
-      idLoja = lista.data?.find((canal) => {
-        const alvo = `${canal.tipo ?? ''}${canal.descricao ?? ''}`.toLowerCase().replace(/\s+/g, '');
-        return alvo.includes('mercadolivre') && canal.situacao !== 2;
-      })?.id;
-    } catch {
-      /* resposta inesperada: segue sem idLoja */
-    }
-    diagnostico['id_loja_mercadolivre'] = idLoja ?? null;
-
-    if (idLoja) {
-      await testar(
-        'anuncios',
-        `https://api.bling.com.br/Api/v3/anuncios?tipoIntegracao=MercadoLivre&idLoja=${idLoja}&pagina=1&limite=2`,
-      );
-    } else {
-      diagnostico['anuncios_status'] = 'pulado (nenhuma loja Mercado Livre encontrada)';
-    }
-
-    // Um produto real do catálogo para testar saldos e estrutura de kit.
-    try {
-      const lista = JSON.parse(produtosTexto) as { data?: { id?: number }[] };
-      const produtoId = lista.data?.[0]?.id;
-      if (produtoId) {
-        await testar(
-          'saldos',
-          `https://api.bling.com.br/Api/v3/estoques/saldos?idsProdutos[]=${produtoId}`,
-        );
-        await testar('estrutura', `https://api.bling.com.br/Api/v3/produtos/estruturas/${produtoId}`);
-      }
-    } catch {
-      /* sem id de produto para testar */
-    }
-
-    // 4) Se o token expirou, tenta renovar
-    if (!empresaResponse.ok && empresaResponse.status === 401) {
-      const refreshResponse = await fetch('https://api.bling.com.br/Api/v3/oauth/token', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: '1.0',
-          Authorization: `Basic ${basicAuth}`,
-        },
-        body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: decryptSecret(
-            row.encrypted_refresh_token ?? '',
-            r.env.CREDENTIALS_ENCRYPTION_KEY,
-          ),
-        }),
-      });
-      diagnostico['renovacao_status'] = refreshResponse.status;
-      diagnostico['renovacao_retorno'] = await refreshResponse.text().then((t) => t.slice(0, 300));
-    }
-
-    return diagnostico;
   });
 
   /**
@@ -584,6 +478,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
    */
   app.post('/api/integrations/bling/sync', async (req) => {
     const c = requireAdmin(req.ctx);
+    exigirBlingHabilitado(r);
     const { integracaoId } = z
       .object({ integracaoId: z.string().uuid().optional() })
       .parse(req.body ?? {});
@@ -594,12 +489,15 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           .select(['id', 'nome'])
           .where('id', '=', integracaoId)
           .where('empresa_id', '=', c.empresaId)
+          .where('encrypted_access_token', 'is not', null)
+          .where('empresa_bling_id', 'is not', null)
           .execute()
       : await r.db
           .selectFrom('integracao_bling')
           .select(['id', 'nome'])
           .where('empresa_id', '=', c.empresaId)
           .where('encrypted_access_token', 'is not', null)
+          .where('empresa_bling_id', 'is not', null)
           .execute();
 
     if (!conexoes.length)
@@ -607,11 +505,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     const jobs: { integracaoId: string; nome: string; jobId: string | null }[] = [];
     for (const conexao of conexoes) {
-      const job = await r.queues['wms-sync-bling'].add(
-        'sync',
-        { empresaId: c.empresaId, integracaoId: conexao.id },
-        { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
-      );
+      const job = await solicitarCargaCompleta(r, c.empresaId, conexao.id);
       jobs.push({ integracaoId: conexao.id, nome: conexao.nome, jobId: job.id ?? null });
     }
 
@@ -623,6 +517,27 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       metadados: { conexoes: jobs.map((j) => j.nome) },
     }).execute();
     return { ok: true, jobs };
+  });
+
+  app.post('/api/produtos/:id/sincronizar', async (req, reply) => {
+    const c = requireAdmin(req.ctx);
+    exigirBlingHabilitado(r);
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const produto = await r.db.selectFrom('produtos as p')
+      .innerJoin('integracao_bling as i', (join) => join.onRef('i.id', '=', 'p.integracao_id')
+        .onRef('i.empresa_id', '=', 'p.empresa_id'))
+      .select(['p.id_bling', 'i.id as integracao_id'])
+      .where('p.id', '=', id).where('p.empresa_id', '=', c.empresaId)
+      .where('i.encrypted_access_token', 'is not', null)
+      .where('i.empresa_bling_id', 'is not', null).executeTakeFirst();
+    if (!produto?.id_bling) throw new ApiError(404, 'produto_sem_conexao', 'Produto sem uma conexão Bling autorizada.');
+    const job = await r.queues['wms-sync-bling'].add('sync', {
+      empresaId: c.empresaId, integracaoId: produto.integracao_id, modo: 'produto', produtoBlingId: Number(produto.id_bling),
+    }, {
+      attempts: 3, backoff: { type: 'bling' },
+      deduplication: { id: `produto-${produto.integracao_id}-${produto.id_bling}`, keepLastIfActive: true },
+    });
+    return reply.code(202).send({ ok: true, jobId: job.id ?? null });
   });
 
   /**
@@ -637,10 +552,10 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const c = requireEmpresa(req.ctx);
     const q = z
       .object({
-        page: z.coerce.number().min(1).default(1),
-        pageSize: z.coerce.number().min(1).max(200).default(50),
+        page: z.coerce.number().int().min(1).default(1),
+        pageSize: z.coerce.number().int().min(1).max(200).default(50),
         /** Busca global: SKU, descrição, GTIN ou MLB. */
-        search: z.string().trim().optional(),
+        search: z.string().trim().max(150).optional(),
         /** Conexão Bling (unidade) do catálogo. */
         integracaoId: z.string().uuid().optional(),
         /** 'A' ativo | 'I' inativo | 'todos'. */
@@ -653,6 +568,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         disponibilidade: z.enum(['disponivel', 'zerado', 'reservado']).optional(),
         /** 'com' só os que têm MLB vinculado | 'sem' os que não têm. */
         mlb: z.enum(['com', 'sem']).optional(),
+        imagem: z.enum(['com', 'sem']).optional(),
         /** Formato do produto no Bling. */
         formato: z.enum(['S', 'V', 'E']).optional(),
         /** Modo de separação configurado. */
@@ -677,8 +593,8 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const base = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
     const porConexao = q.integracaoId ? base.where('integracao_id', '=', q.integracaoId) : base;
 
-    const filtros = (eb: any) => {
-      const condicoes: any[] = [];
+    const filtros = (eb: ExpressionBuilder<DB, 'produtos'>) => {
+      const condicoes: Expression<SqlBool>[] = [];
       if (q.search) {
         const termo = `%${q.search.toLowerCase()}%`;
         condicoes.push(
@@ -686,15 +602,25 @@ export function registerBling(app: FastifyInstance, r: Resources) {
             eb('codigo', 'ilike', termo),
             eb('nome', 'ilike', termo),
             eb('gtin', 'ilike', termo),
-            eb('mlb_ids', 'any', eb('array', eb.ref('mlb_ids'), 'cs', eb.val(termo.replace(/%/g, '')))),
+            sql<SqlBool>`exists (select 1 from unnest(${eb.ref('mlb_ids')}) as mlb(id) where mlb.id ilike ${termo})`,
           ]),
         );
       }
       if (q.situacao !== 'todos') condicoes.push(eb('situacao', '=', q.situacao));
       if (q.formato) condicoes.push(eb('formato', '=', q.formato));
       if (q.modo) condicoes.push(eb('modo_separacao', '=', q.modo));
-      if (q.localizacao)
-        condicoes.push(eb('localizacao_wms', 'ilike', `%${q.localizacao}%`));
+      if (q.localizacao) {
+        const termo = `%${q.localizacao}%`;
+        condicoes.push(eb.or([
+          eb('localizacao_wms', 'ilike', termo),
+          eb.exists(eb.selectFrom('produto_localizacoes as p')
+            .leftJoin('estoque_bins as b', (join) => join.onRef('b.id', '=', 'p.bin_id')
+              .onRef('b.empresa_id', '=', 'p.empresa_id'))
+            .select('p.id').whereRef('p.produto_id', '=', 'produtos.id')
+            .whereRef('p.empresa_id', '=', 'produtos.empresa_id')
+            .where((ref) => ref.or([ref('p.localizacao', 'ilike', termo), ref('b.codigo', 'ilike', termo)]))),
+        ]));
+      }
       if (q.localizacaoStatus === 'com')
         condicoes.push(
           eb('localizacao_wms', 'is not', null),
@@ -705,35 +631,29 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           eb.or([eb('localizacao_wms', 'is', null), eb('localizacao_wms', '=', '')]),
         );
       if (q.disponibilidade === 'disponivel')
-        condicoes.push(
-          eb('saldo_fisico', '>', eb.ref('saldo_virtual')),
-        );
+        condicoes.push(eb('saldo_virtual', '>', 0));
       if (q.disponibilidade === 'zerado')
         condicoes.push(eb('saldo_fisico', '=', 0));
       if (q.disponibilidade === 'reservado')
         condicoes.push(
-          eb('saldo_virtual', '>', 0),
-          eb('saldo_fisico', '<=', eb.ref('saldo_virtual')),
+          eb('saldo_fisico', '>', 0),
+          eb('saldo_virtual', '<=', 0),
         );
-      if (q.mlb === 'com') condicoes.push(eb('mlb_ids', '!=', []));
-      if (q.mlb === 'sem') condicoes.push(eb('mlb_ids', '=', []));
-      return condicoes.length ? eb.and(condicoes) : undefined;
+      if (q.mlb) condicoes.push(q.mlb === 'com'
+        ? sql<SqlBool>`cardinality(${eb.ref('mlb_ids')}) > 0`
+        : sql<SqlBool>`cardinality(${eb.ref('mlb_ids')}) = 0`);
+      if (q.imagem) condicoes.push(eb('imagem_url', q.imagem === 'com' ? 'is not' : 'is', null));
+      return eb.and(condicoes);
     };
 
     const filtrado = porConexao.where((eb) => filtros(eb));
 
     // Disponível = físico - reservado.
-    const disponivel = (eb: any) => eb('saldo_fisico', '-', eb.ref('saldo_virtual'));
-
-    const ordenacao =
-      q.orderBy === 'saldo_disponivel'
-        ? (eb2: any) => disponivel(eb2)
-        : (eb2: any) => eb2.ref(q.orderBy);
-
     const [items, total] = await Promise.all([
       filtrado
         .selectAll()
-        .orderBy(ordenacao as never, q.order)
+        .orderBy(q.orderBy === 'saldo_disponivel' ? 'saldo_virtual' : q.orderBy, q.order)
+        .orderBy('id')
         .limit(q.pageSize)
         .offset((q.page - 1) * q.pageSize)
         .execute(),
@@ -742,25 +662,16 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     // Resumo real: contagens sobre o conjunto filtrado.
     const resumoReal = await (async () => {
-      const baseResumo = r.db.selectFrom('produtos').where('empresa_id', '=', c.empresaId);
-      const comFiltro = (extra: any) =>
-        (q.integracaoId
-          ? baseResumo.where('integracao_id', '=', q.integracaoId)
-          : baseResumo
-        ).where((eb: any) => {
-          const conds = filtros(eb);
-          return conds && extra ? eb.and([conds, extra]) : (conds ?? extra);
-        });
       const [semLoc, semMlb, zerados] = await Promise.all([
-        comFiltro((eb: any) =>
+        filtrado.where((eb) =>
           eb.or([eb('localizacao_wms', 'is', null), eb('localizacao_wms', '=', '')]),
         )
           .select((eb) => eb.fn.countAll<number>().as('total'))
           .executeTakeFirst(),
-        comFiltro((eb: any) => eb('mlb_ids', '=', eb.val([])))
+        filtrado.where(sql<SqlBool>`cardinality(mlb_ids) = 0`)
           .select((eb) => eb.fn.countAll<number>().as('total'))
           .executeTakeFirst(),
-        comFiltro((eb: any) => eb('saldo_fisico', '=', 0))
+        filtrado.where('saldo_fisico', '=', 0)
           .select((eb) => eb.fn.countAll<number>().as('total'))
           .executeTakeFirst(),
       ]);
@@ -801,11 +712,13 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
 
     const posicoes = await r.db
-      .selectFrom('produto_localizacoes')
-      .selectAll()
-      .where('produto_id', '=', id)
-      .orderBy('principal', 'desc')
-      .orderBy('localizacao', 'asc')
+      .selectFrom('produto_localizacoes as p')
+      .leftJoin('estoque_bins as b', (join) => join.onRef('b.id', '=', 'p.bin_id')
+        .onRef('b.empresa_id', '=', 'p.empresa_id'))
+      .selectAll('p').select(['b.codigo as bin_codigo', 'b.nome as bin_nome'])
+      .where('p.produto_id', '=', id).where('p.empresa_id', '=', c.empresaId)
+      .orderBy('p.principal', 'desc')
+      .orderBy('p.localizacao', 'asc')
       .execute();
 
     const depositos = await r.db
@@ -819,183 +732,262 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       localizacoes: posicoes.map((p) => ({
         ...p,
         deposito_nome: p.deposito_id ? (nomeDeposito.get(p.deposito_id) ?? null) : null,
-        disponivel: Number(p.quantidade ?? 0) - Number(p.quantidade_reservada ?? 0),
+        disponivel: p.quantidade_validada ? Number(p.quantidade ?? 0) - Number(p.quantidade_reservada ?? 0) : null,
       })),
     };
   });
 
+  async function bloquearProduto(trx: Transaction<DB>, empresaId: string, produtoId: string) {
+    const produto = await trx
+      .selectFrom('produtos')
+      .select('integracao_id')
+      .where('empresa_id', '=', empresaId)
+      .where('id', '=', produtoId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+    return produto;
+  }
+
+  async function definirPosicaoPrincipal(
+    trx: Transaction<DB>,
+    empresaId: string,
+    produtoId: string,
+    posicao: { id: string; localizacao: string } | undefined,
+    agora: Date,
+  ) {
+    if (posicao) {
+      const principal = sql<boolean>`${sql.ref('id')} = ${posicao.id}`;
+      await trx
+        .updateTable('produto_localizacoes')
+        .set({ principal, atualizado_em: agora })
+        .where('empresa_id', '=', empresaId)
+        .where('produto_id', '=', produtoId)
+        .where('principal', 'is distinct from', principal)
+        .execute();
+    }
+    await trx
+      .updateTable('produtos')
+      .set({ localizacao_wms: posicao?.localizacao ?? null, atualizado_em: agora })
+      .where('empresa_id', '=', empresaId)
+      .where('id', '=', produtoId)
+      .execute();
+  }
+
   /** Adiciona ou atualiza uma posição de estoque de um produto. */
   app.post('/api/produtos/:id/localizacoes', async (req) => {
-    const c = requireAdmin(req.ctx);
+    const { empresaId } = requireAdmin(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const b = z
       .object({
-        /** Para marcar uma posição existente como principal. */
         posicaoId: z.string().uuid().optional(),
+        bin_id: z.uuid().optional(),
         localizacao: z.string().trim().max(120).optional(),
         deposito_id: z.string().uuid().nullish(),
-        quantidade: z.coerce.number().nonnegative().default(0),
-        quantidade_reservada: z.coerce.number().nonnegative().default(0),
+        quantidade: z.coerce.number().nonnegative().optional(),
+        quantidade_reservada: z.coerce.number().nonnegative().optional(),
         principal: z.boolean().default(false),
         observacao: z.string().trim().max(500).nullish(),
       })
       .parse(req.body);
 
-    // Marcar uma posição existente como principal.
-    if (b.posicaoId) {
-      const posicao = await r.db
+    return r.db.transaction().execute(async (trx) => {
+      const produto = await bloquearProduto(trx, empresaId, id);
+      const agora = new Date();
+      const posicoes = trx
         .selectFrom('produto_localizacoes')
-        .select(['id', 'localizacao', 'produto_id'])
-        .where('id', '=', b.posicaoId)
-        .where('produto_id', '=', id)
-        .executeTakeFirst();
-      if (!posicao) throw new ApiError(404, 'not_found', 'Posição não encontrada.');
-      await r.db
-        .updateTable('produto_localizacoes')
-        .set({ principal: false, atualizado_em: new Date() })
-        .where('produto_id', '=', id)
-        .execute();
-      await r.db
-        .updateTable('produto_localizacoes')
-        .set({ principal: true, atualizado_em: new Date() })
-        .where('id', '=', posicao.id)
-        .execute();
-      await r.db
-        .updateTable('produtos')
-        .set({ localizacao_wms: posicao.localizacao, atualizado_em: new Date() })
-        .where('id', '=', id)
-        .execute();
-      return { ok: true, id: posicao.id };
-    }
+        .where('empresa_id', '=', empresaId)
+        .where('produto_id', '=', id);
+      const bin = b.bin_id
+        ? await trx.selectFrom('estoque_bins as bin')
+          .innerJoin('estoque_locais as local', (join) => join.onRef('local.id', '=', 'bin.local_id')
+            .onRef('local.empresa_id', '=', 'bin.empresa_id'))
+          .select(['bin.id', 'bin.codigo'])
+          .where('bin.id', '=', b.bin_id).where('bin.empresa_id', '=', empresaId)
+          .where('bin.ativo', '=', true).where('local.ativo', '=', true)
+          .executeTakeFirst()
+        : undefined;
+      if (b.bin_id && !bin) throw new ApiError(404, 'estoque_bin', 'BIN ativo não encontrado.');
 
-    if (!b.localizacao?.trim())
-      throw new ApiError(400, 'localizacao_obrigatoria', 'Informe a localização.');
+      if (b.posicaoId) {
+        const posicao = await posicoes
+          .select(['id', 'localizacao', 'principal', 'bin_id'])
+          .where('id', '=', b.posicaoId)
+          .executeTakeFirst();
+        if (!posicao) throw new ApiError(404, 'not_found', 'Posição não encontrada.');
+        if (bin) {
+          if (posicao.bin_id && posicao.bin_id !== bin.id) {
+            throw new ApiError(409, 'estoque_bin_vinculado', 'Use uma transferência de estoque para trocar o BIN de uma posição vinculada.');
+          }
+          const existente = await posicoes.select('id').where('bin_id', '=', bin.id)
+            .where('id', '!=', posicao.id).executeTakeFirst();
+          if (existente) throw new ApiError(409, 'estoque_bin_vinculado', 'O produto já possui uma posição neste BIN.');
+          await trx.updateTable('produto_localizacoes').set({ bin_id: bin.id, atualizado_em: agora })
+            .where('id', '=', posicao.id).where('empresa_id', '=', empresaId).execute();
+        }
+        if (!bin || b.principal) await definirPosicaoPrincipal(trx, empresaId, id, posicao, agora);
+        return { ok: true, id: posicao.id };
+      }
 
-    const produto = await r.db
-      .selectFrom('produtos')
-      .select(['id', 'empresa_id', 'integracao_id'])
-      .where('id', '=', id)
-      .where('empresa_id', '=', c.empresaId)
-      .executeTakeFirst();
-    if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
+      const localizacao = bin?.codigo ?? b.localizacao;
+      if (!localizacao) {
+        throw new ApiError(400, 'localizacao_obrigatoria', 'Informe a localização.');
+      }
+      const depositoId = bin ? null : (b.deposito_id ?? null);
+      if (depositoId) {
+        const deposito = await trx
+          .selectFrom('depositos')
+          .select('id')
+          .where('empresa_id', '=', empresaId)
+          .where('id', '=', depositoId)
+          .executeTakeFirst();
+        if (!deposito) throw new ApiError(404, 'not_found', 'Depósito não encontrado.');
+      }
 
-    const existente = await r.db
-      .selectFrom('produto_localizacoes')
-      .select('id')
-      .where('produto_id', '=', id)
-      .where('localizacao', '=', b.localizacao)
-      .where('deposito_id', 'is', b.deposito_id ?? null)
-      .executeTakeFirst();
+      const existentes = posicoes.select(['id', 'quantidade', 'quantidade_reservada', 'quantidade_validada', 'observacao', 'principal']);
+      const porEnderecoLegado = existentes.where('localizacao', '=', localizacao)
+        .where('deposito_id', depositoId ? '=' : 'is', depositoId);
+      const existente = bin
+        ? await existentes.where('bin_id', '=', bin.id).executeTakeFirst()
+        : await porEnderecoLegado.where('bin_id', 'is', null).executeTakeFirst();
+      if (bin && !existente && await porEnderecoLegado.executeTakeFirst()) {
+        throw new ApiError(409, 'estoque_localizacao_legada', 'Vincule o BIN na posição existente para preservar o saldo atual.');
+      }
+      const quantidadeAnterior = Number(existente?.quantidade ?? 0);
+      const reservadaAnterior = Number(existente?.quantidade_reservada ?? 0);
+      const quantidade = b.quantidade ?? quantidadeAnterior;
+      const reservada = b.quantidade_reservada ?? reservadaAnterior;
+      if (reservada > quantidade) {
+        throw new ApiError(
+          409,
+          'quantidade_reservada_excedida',
+          'A quantidade da posição precisa cobrir o total reservado.',
+        );
+      }
 
-    let posicaoId: string;
-    if (existente) {
-      posicaoId = existente.id;
-      await r.db
-        .updateTable('produto_localizacoes')
-        .set({
-          quantidade: b.quantidade,
-          quantidade_reservada: b.quantidade_reservada,
-          observacao: b.observacao ?? null,
-          principal: b.principal,
-          atualizado_em: new Date(),
-        })
-        .where('id', '=', existente.id)
-        .execute();
-    } else {
-      const criada = await r.db
-        .insertInto('produto_localizacoes')
-        .values({
-          empresa_id: c.empresaId,
-          produto_id: id,
-          integracao_id: produto.integracao_id ?? null,
-          deposito_id: b.deposito_id ?? null,
-          localizacao: b.localizacao,
-          quantidade: b.quantidade,
-          quantidade_reservada: b.quantidade_reservada,
-          principal: b.principal,
-          observacao: b.observacao ?? null,
-          origem: 'wms',
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      posicaoId = criada.id;
-    }
-
-    // "Principal" é a posição mostrada como Localização WMS.
-    if (b.principal) {
-      await r.db
-        .updateTable('produto_localizacoes')
-        .set({ principal: false, atualizado_em: new Date() })
-        .where('produto_id', '=', id)
-        .where('id', '!=', posicaoId)
-        .execute();
-      await r.db
-        .updateTable('produtos')
-        .set({ localizacao_wms: b.localizacao, atualizado_em: new Date() })
-        .where('id', '=', id)
-        .execute();
-    }
-
-    // Movimentação: toda alteração de quantidade fica registrada.
-    await r.db
-      .insertInto('estoque_movimentos')
-      .values({
-        empresa_id: c.empresaId,
-        integracao_id: produto.integracao_id ?? null,
-        produto_id: id,
-        localizacao_id: posicaoId,
-        deposito_id: b.deposito_id ?? null,
-        tipo: 'ajuste',
-        localizacao_destino: b.localizacao,
-        quantidade: b.quantidade,
-        saldo_resultante: b.quantidade,
-        observacao: b.observacao ?? 'Ajuste manual de localização',
+      const valores = {
+        quantidade,
+        quantidade_reservada: reservada,
+        quantidade_validada: b.quantidade !== undefined || (existente?.quantidade_validada ?? false),
+        observacao: b.observacao === undefined ? (existente?.observacao ?? null) : b.observacao,
+        atualizado_em: agora,
         origem: 'wms',
-      })
-      .execute();
+      };
 
-    return { ok: true, id: posicaoId };
+      let posicaoId = existente?.id;
+      if (posicaoId) {
+        await trx
+          .updateTable('produto_localizacoes')
+          .set(valores)
+          .where('empresa_id', '=', empresaId)
+          .where('produto_id', '=', id)
+          .where('id', '=', posicaoId)
+          .execute();
+      } else {
+        const criada = await trx
+          .insertInto('produto_localizacoes')
+          .values({
+            ...valores,
+            empresa_id: empresaId,
+            produto_id: id,
+            integracao_id: produto.integracao_id,
+            deposito_id: depositoId,
+            bin_id: bin?.id ?? null,
+            localizacao,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        posicaoId = criada.id;
+      }
+
+      const principal =
+        !b.principal && !existente?.principal
+          ? await posicoes.select('id').where('principal', '=', true).executeTakeFirst()
+          : undefined;
+      if (!principal) {
+        await definirPosicaoPrincipal(trx, empresaId, id, { id: posicaoId, localizacao }, agora);
+      }
+
+      const ajusteQuantidade = quantidade - quantidadeAnterior;
+      const ajusteReserva = reservada - reservadaAnterior;
+      if (ajusteQuantidade !== 0 || ajusteReserva !== 0) {
+        const movimentos = [];
+        const base = {
+          empresa_id: empresaId,
+          integracao_id: produto.integracao_id,
+          produto_id: id,
+          localizacao_id: posicaoId,
+          deposito_id: depositoId,
+          localizacao_destino: localizacao,
+          saldo_resultante: quantidade,
+          observacao: valores.observacao ?? 'Ajuste manual de localização',
+          origem: 'wms',
+        };
+        if (ajusteQuantidade !== 0) {
+          movimentos.push({
+            ...base,
+            tipo: 'ajuste',
+            quantidade: sql<number>`${quantidade}::numeric - ${quantidadeAnterior}::numeric`,
+          });
+        }
+        if (ajusteReserva !== 0) {
+          movimentos.push({
+            ...base,
+            tipo: ajusteReserva > 0 ? 'reserva' : 'liberacao',
+            quantidade: sql<number>`abs(${reservada}::numeric - ${reservadaAnterior}::numeric)`,
+          });
+        }
+        await trx.insertInto('estoque_movimentos').values(movimentos).execute();
+      }
+
+      return { ok: true, id: posicaoId };
+    });
   });
 
-  /** Remove uma posição de estoque. */
+  /** Remove uma posição sem saldo ou reserva. */
   app.delete('/api/produtos/:id/localizacoes/:posicaoId', async (req) => {
-    const c = requireAdmin(req.ctx);
+    const { empresaId } = requireAdmin(req.ctx);
     const { id, posicaoId } = z
       .object({ id: z.string().uuid(), posicaoId: z.string().uuid() })
       .parse(req.params);
 
-    const posicao = await r.db
-      .selectFrom('produto_localizacoes')
-      .selectAll()
-      .where('id', '=', posicaoId)
-      .where('produto_id', '=', id)
-      .executeTakeFirst();
-    if (!posicao) throw new ApiError(404, 'not_found', 'Localização não encontrada.');
-
-    await r.db.deleteFrom('produto_localizacoes').where('id', '=', posicaoId).execute();
-
-    // Se era a principal, outra posição assume.
-    if (posicao.principal) {
-      const outra = await r.db
+    return r.db.transaction().execute(async (trx) => {
+      await bloquearProduto(trx, empresaId, id);
+      const posicoes = trx
         .selectFrom('produto_localizacoes')
-        .select(['id', 'localizacao'])
-        .where('produto_id', '=', id)
-        .orderBy('localizacao', 'asc')
+        .where('empresa_id', '=', empresaId)
+        .where('produto_id', '=', id);
+      const posicao = await posicoes
+        .select(['principal', 'quantidade', 'quantidade_reservada'])
+        .where('id', '=', posicaoId)
         .executeTakeFirst();
-      await r.db
-        .updateTable('produtos')
-        .set({ localizacao_wms: outra?.localizacao ?? null, atualizado_em: new Date() })
-        .where('id', '=', id)
-        .execute();
-      if (outra) {
-        await r.db
-          .updateTable('produto_localizacoes')
-          .set({ principal: true, atualizado_em: new Date() })
-          .where('id', '=', outra.id)
-          .execute();
+      if (!posicao) throw new ApiError(404, 'not_found', 'Localização não encontrada.');
+      if (Number(posicao.quantidade) !== 0 || Number(posicao.quantidade_reservada) !== 0) {
+        throw new ApiError(
+          409,
+          'posicao_com_estoque',
+          'Transfira o saldo e libere as reservas antes de remover a posição.',
+        );
       }
-    }
-    return { ok: true };
+
+      await trx
+        .deleteFrom('produto_localizacoes')
+        .where('empresa_id', '=', empresaId)
+        .where('produto_id', '=', id)
+        .where('id', '=', posicaoId)
+        .execute();
+
+      if (posicao.principal) {
+        const outra = await posicoes
+          .select(['id', 'localizacao'])
+          .orderBy('principal', 'desc')
+          .orderBy('localizacao')
+          .orderBy('id')
+          .executeTakeFirst();
+        await definirPosicaoPrincipal(trx, empresaId, id, outra, new Date());
+      }
+      return { ok: true };
+    });
   });
 
   /** Imagens do produto (todas, não só a principal). */
@@ -1006,6 +998,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .selectFrom('produto_imagens')
       .selectAll()
       .where('produto_id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
       .orderBy('principal', 'desc')
       .orderBy('ordem', 'asc')
       .execute();
@@ -1016,11 +1009,12 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   app.get('/api/produtos/:id/movimentos', async (req) => {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { limite } = z.object({ limite: z.coerce.number().default(50) }).parse(req.query);
+    const { limite } = z.object({ limite: z.coerce.number().int().min(1).max(100).default(50) }).parse(req.query);
     const movimentos = await r.db
       .selectFrom('estoque_movimentos')
       .selectAll()
       .where('produto_id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
       .orderBy('criado_em', 'desc')
       .limit(limite)
       .execute();
@@ -1035,6 +1029,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .selectFrom('mlb_sku_map')
       .selectAll()
       .where('produto_id', '=', id)
+      .where('empresa_id', '=', c.empresaId)
       .orderBy('mlb_id', 'asc')
       .execute();
     return { anuncios };
@@ -1054,11 +1049,10 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   });
 
   app.patch('/api/produtos/:id', async (req) => {
-    const c = requireEmpresa(req.ctx);
+    const c = requireAdmin(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = z
       .object({
-        localizacao_wms: z.string().trim().max(120).nullish(),
         modo_separacao: z.enum(['unidade', 'kit', 'medida']).optional(),
         // Aceita null: o campo é limpo quando o modo não é "medida". Sem isso,
         // o PATCH devolvia 400 e NADA era salvo.
@@ -1092,8 +1086,13 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   app.get('/api/produtos/:id/estrutura', async (req) => {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const comps = await r.db.selectFrom('produto_composicoes').selectAll().where('produto_pai_id', '=', id).execute();
-    const produtos = await r.db.selectFrom('produtos').select(['id', 'codigo', 'nome', 'formato', 'situacao']).where('empresa_id', '=', c.empresaId).execute();
+    const comps = await r.db.selectFrom('produto_composicoes as pc')
+      .innerJoin('produtos as pai', 'pai.id', 'pc.produto_pai_id')
+      .selectAll('pc').where('pc.produto_pai_id', '=', id).where('pai.empresa_id', '=', c.empresaId).execute();
+    const ids = comps.map(({ componente_id }) => componente_id);
+    const produtos = ids.length ? await r.db.selectFrom('produtos')
+      .select(['id', 'codigo', 'nome', 'formato', 'situacao', 'imagem_url'])
+      .where('empresa_id', '=', c.empresaId).where('id', 'in', ids).execute() : [];
     return { componentes: comps, produtos };
   });
 

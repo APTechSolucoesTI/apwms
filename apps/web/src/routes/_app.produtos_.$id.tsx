@@ -26,6 +26,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { meQuery } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app/produtos_/$id')({
   component: ProdutoDetalhePage,
@@ -46,6 +47,8 @@ function ProdutoDetalhePage() {
   const [aba, setAba] = useState<Aba>('geral');
   const [mensagem, setMensagem] = useState<string | null>(null);
   const [diagnostico, setDiagnostico] = useState<Record<string, unknown> | null>(null);
+  const { data: usuario } = useQuery(meQuery);
+  const podeEditarPosicao = usuario?.papel === 'admin';
 
   const { data: produto, isPending } = useQuery({
     queryKey: ['produto', id],
@@ -83,9 +86,9 @@ function ProdutoDetalhePage() {
   });
 
   const sincronizarProduto = useMutation({
-    mutationFn: async () => api('/api/integrations/bling/sync', { method: 'POST' }),
+    mutationFn: async () => api(`/api/produtos/${id}/sincronizar`, { method: 'POST' }),
     onSuccess: () => {
-      setMensagem('Sincronização enfileirada. O catálogo é atualizado em instantes.');
+      setMensagem('Sincronização deste produto enfileirada.');
       queryClient.invalidateQueries({ queryKey: ['produto', id] });
     },
     onError: (e: any) => setMensagem(e?.message ?? 'Erro ao sincronizar.'),
@@ -132,8 +135,8 @@ function ProdutoDetalhePage() {
   if (!produto) return <div className="py-20 text-center">Produto não encontrado.</div>;
 
   const fisico = Number(produto.saldo_fisico ?? 0);
-  const virtual = Number(produto.saldo_virtual ?? 0);
-  const disponivel = fisico - virtual;
+  const disponivel = Number(produto.saldo_virtual ?? 0);
+  const reservado = Math.max(fisico - disponivel, 0);
   const listaImagens = imagens?.imagens ?? [];
   const semLocalizacao = !produto.localizacao_wms;
 
@@ -389,7 +392,7 @@ function ProdutoDetalhePage() {
           <div className="space-y-5">
             <Card>
               <CardHeader>
-                <CardTitle>Estoque</CardTitle>
+                <CardTitle>Saldos informados pelo Bling</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 <dl className="space-y-2 text-sm">
@@ -399,7 +402,7 @@ function ProdutoDetalhePage() {
                   </div>
                   <div className="flex items-center justify-between">
                     <dt className="text-xs text-muted-foreground">Reservado</dt>
-                    <dd className="font-semibold">{virtual}</dd>
+                    <dd className="font-semibold">{reservado}</dd>
                   </div>
                   <div className="flex items-center justify-between border-t border-border pt-2">
                     <dt className="text-xs text-muted-foreground">Disponível</dt>
@@ -455,31 +458,31 @@ function ProdutoDetalhePage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <FormularioLocalizacao produtoId={id} />
+              {podeEditarPosicao && <FormularioLocalizacao produtoId={id} />}
               {localizacoes?.localizacoes?.length ? (
                 <ul className="space-y-2">
                   {localizacoes.localizacoes.map((loc: any) => (
                     <li
                       key={loc.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border p-3"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-sm font-semibold">{loc.localizacao}</span>
+                          <span className="font-mono text-sm font-semibold">{loc.bin_codigo ?? loc.localizacao}</span>
                           {loc.principal && <Badge variant="success">Principal</Badge>}
                           <Badge variant={loc.origem === 'bling' ? 'outline' : 'info'}>
                             {loc.origem === 'bling' ? 'do Bling' : 'do WMS'}
                           </Badge>
                         </div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
-                          {loc.deposito_nome ?? 'Sem depósito'} ·{' '}
-                          {Number(loc.quantidade)} físico ·{' '}
-                          {Number(loc.quantidade_reservada)} reservado ·{' '}
-                          {Number(loc.disponivel)} disponível
+                          {loc.bin_nome ?? loc.deposito_nome ?? 'Endereço legado'} ·{' '}
+                          {loc.quantidade_validada
+                            ? `${Number(loc.quantidade)} físico · ${Number(loc.quantidade_reservada)} reservado · ${Number(loc.disponivel)} disponível`
+                            : 'Saldo físico a conferir'}
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1">
-                        {!loc.principal && (
+                        {podeEditarPosicao && !loc.principal && (
                           <Button
                             variant="ghost"
                             size="icon"
@@ -489,7 +492,7 @@ function ProdutoDetalhePage() {
                             <CheckCircle2 className="size-4" aria-hidden="true" />
                           </Button>
                         )}
-                        {loc.origem === 'wms' && (
+                        {podeEditarPosicao && loc.origem === 'wms' && (
                           <Button
                             variant="ghost"
                             size="icon"
@@ -500,6 +503,7 @@ function ProdutoDetalhePage() {
                           </Button>
                         )}
                       </div>
+                      {podeEditarPosicao && !loc.bin_id && <FormularioLocalizacao produtoId={id} posicaoId={loc.id} />}
                     </li>
                   ))}
                 </ul>
@@ -661,6 +665,12 @@ function ProdutoDetalhePage() {
                   <dt className="text-xs text-muted-foreground">ID da categoria</dt>
                   <dd className="font-mono text-xs">{produto.categoria_id ?? '—'}</dd>
                 </div>
+                <div className="flex items-start justify-between gap-3">
+                  <dt className="text-xs text-muted-foreground">Localização inicial no Bling</dt>
+                  <dd className="min-w-0 break-words text-right font-mono text-xs">
+                    {produto.localizacao_bling ?? '—'}
+                  </dd>
+                </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-xs text-muted-foreground">Última sincronização</dt>
                   <dd className="text-xs">
@@ -810,72 +820,95 @@ function ConfiguracaoColeta({ produto }: { produto: any }) {
 }
 
 /** Adiciona uma posição de estoque ao produto. */
-function FormularioLocalizacao({ produtoId }: { produtoId: string }) {
+function FormularioLocalizacao({ produtoId, posicaoId }: { produtoId: string; posicaoId?: string }) {
   const queryClient = useQueryClient();
   const [aberto, setAberto] = useState(false);
-  const [localizacao, setLocalizacao] = useState('');
+  const [busca, setBusca] = useState('');
+  const [aplicada, setAplicada] = useState('');
+  const [bin, setBin] = useState('');
   const [quantidade, setQuantidade] = useState('0');
   const [erro, setErro] = useState<string | null>(null);
+  const buscaId = 'buscar-bin-' + (posicaoId ?? produtoId);
+  const selecionarId = 'selecionar-bin-' + (posicaoId ?? produtoId);
+  const dados = useQuery({
+    queryKey: ['estoque-bins-ativos', aplicada],
+    enabled: aberto,
+    queryFn: ({ signal }) => api<{ bins: { id: string; codigo: string; nome: string }[] }>(
+      '/api/estoque/bins?' + new URLSearchParams({ ativo: 'true', search: aplicada, pageSize: '20' }), { signal },
+    ),
+  });
 
   const salvar = useMutation({
     mutationFn: async () =>
       api(`/api/produtos/${produtoId}/localizacoes`, {
         method: 'POST',
-        body: { localizacao: localizacao.trim(), quantidade: Number(quantidade) || 0 },
+        body: { bin_id: bin, posicaoId, ...(posicaoId ? {} : { quantidade: Number(quantidade) }) },
       }),
     onSuccess: () => {
-      setLocalizacao('');
+      setBusca('');
+      setAplicada('');
+      setBin('');
       setQuantidade('0');
       setErro(null);
       setAberto(false);
       queryClient.invalidateQueries({ queryKey: ['produto-localizacoes', produtoId] });
       queryClient.invalidateQueries({ queryKey: ['produto', produtoId] });
     },
-    onError: (e: any) => setErro(e?.message ?? 'Erro ao salvar a localização.'),
+    onError: (e) => setErro(e.message),
   });
 
   if (!aberto) {
     return (
       <Button variant="outline" size="sm" onClick={() => setAberto(true)}>
         <Plus className="mr-1.5 size-4" aria-hidden="true" />
-        Adicionar posição
+        {posicaoId ? 'Vincular BIN' : 'Adicionar posição'}
       </Button>
     );
   }
 
   return (
-    <div className="space-y-3 rounded-lg border border-border p-3">
-      <div className="space-y-1.5">
-        <Label htmlFor="nova-localizacao">Posição no depósito</Label>
-        <Input
-          id="nova-localizacao"
-          value={localizacao}
-          onChange={(e) => setLocalizacao(e.target.value)}
-          placeholder="Ex.: A-01-02"
-          autoFocus
-        />
+    <form className="w-full space-y-3 rounded-lg border border-border p-3" onSubmit={(event) => {
+      event.preventDefault();
+      if (bin && !salvar.isPending) salvar.mutate();
+    }}>
+      <div className="space-y-2">
+        <Label htmlFor={buscaId}>Buscar BIN por código, nome ou etiqueta</Label>
+        <div className="flex gap-2">
+          <Input id={buscaId} value={busca} maxLength={150} onChange={(e) => setBusca(e.target.value)} />
+          <Button type="button" variant="outline" onClick={() => { setBin(''); setAplicada(busca.trim()); }}>Buscar</Button>
+        </div>
+        <Label htmlFor={selecionarId}>BIN</Label>
+        <select id={selecionarId} value={bin} required onChange={(e) => setBin(e.target.value)}
+          className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+          <option value="">{dados.isPending ? 'Carregando…' : 'Selecione'}</option>
+          {dados.data?.bins.map((item) => <option key={item.id} value={item.id}>{item.codigo} · {item.nome}</option>)}
+        </select>
+        {dados.isError && <p role="alert" className="text-sm text-destructive">Não foi possível consultar os BINS.</p>}
+        {dados.data?.bins.length === 0 && <p className="text-sm text-muted-foreground">Nenhum BIN ativo para essa busca. <Link to="/estoque" className="underline">Abrir estoque físico</Link></p>}
       </div>
-      <div className="space-y-1.5">
-        <Label htmlFor="nova-quantidade">Quantidade</Label>
+      {!posicaoId && <div className="space-y-1.5">
+        <Label htmlFor={'quantidade-' + produtoId}>Quantidade física</Label>
         <Input
-          id="nova-quantidade"
+          id={'quantidade-' + produtoId}
           type="number"
           min="0"
+          step="0.001"
+          required
           value={quantidade}
           onChange={(e) => setQuantidade(e.target.value)}
         />
-      </div>
-      {erro && <p className="text-xs text-danger-fg">{erro}</p>}
+      </div>}
+      {erro && <p role="alert" className="text-xs text-danger-fg">{erro}</p>}
       <div className="flex gap-2">
-        <Button size="sm" onClick={() => salvar.mutate()} disabled={salvar.isPending || !localizacao.trim()}>
+        <Button type="submit" size="sm" disabled={salvar.isPending || !bin}>
           <Save className="mr-1.5 size-4" aria-hidden="true" />
           Salvar posição
         </Button>
-        <Button variant="ghost" size="sm" onClick={() => setAberto(false)}>
+        <Button type="button" variant="ghost" size="sm" onClick={() => setAberto(false)}>
           <X className="mr-1.5 size-4" aria-hidden="true" />
           Cancelar
         </Button>
       </div>
-    </div>
+    </form>
   );
 }

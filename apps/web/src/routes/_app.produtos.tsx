@@ -21,6 +21,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { toast } from 'sonner';
+import { meQuery } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app/produtos')({
   component: ProdutosPage,
@@ -75,6 +77,7 @@ const COLUNAS: { chave: ChaveColuna; titulo: string; sempre?: boolean }[] = [
 
 function ProdutosPage() {
   const queryClient = useQueryClient();
+  const { data: usuario } = useQuery(meQuery);
   const [busca, setBusca] = useState('');
   const [termo, setTermo] = useState('');
   const [conexao, setConexao] = useState('');
@@ -82,11 +85,12 @@ function ProdutosPage() {
   const [localizacaoStatus, setLocalizacaoStatus] = useState<'' | 'com' | 'sem'>('');
   const [disponibilidade, setDisponibilidade] = useState<'' | 'disponivel' | 'zerado' | 'reservado'>('');
   const [mlb, setMlb] = useState<'' | 'com' | 'sem'>('');
+  const [imagem, setImagem] = useState<'' | 'com' | 'sem'>('');
   const [localizacaoFiltro, setLocalizacaoFiltro] = useState('');
   const [orderBy, setOrderBy] = useState('nome');
   const [order, setOrder] = useState<'asc' | 'desc'>('asc');
   const [pagina, setPagina] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(10);
   const [colunas, setColunas] = useState<ChaveColuna[]>(
     COLUNAS.map((c) => c.chave).filter((c) => c !== 'imagem'),
   );
@@ -95,7 +99,7 @@ function ProdutosPage() {
   const { data: integracao } = useQuery({
     queryKey: ['integracao-bling'],
     queryFn: async () =>
-      api<{ conexoes: { id: string; nome: string; conectado: boolean }[] }>(
+      api<{ chamadas_habilitadas: boolean; conexoes: { id: string; nome: string; conectado: boolean }[] }>(
         '/api/integrations/bling',
       ),
   });
@@ -112,19 +116,22 @@ function ProdutosPage() {
   if (localizacaoStatus) params.set('localizacaoStatus', localizacaoStatus);
   if (disponibilidade) params.set('disponibilidade', disponibilidade);
   if (mlb) params.set('mlb', mlb);
+  if (imagem) params.set('imagem', imagem);
   if (localizacaoFiltro) params.set('localizacao', localizacaoFiltro);
 
-  const { data, isPending, isFetching } = useQuery({
-    queryKey: ['produtos', termo, conexao, situacao, localizacaoStatus, disponibilidade, mlb, localizacaoFiltro, orderBy, order, pagina, pageSize],
-    queryFn: async () => api<Resposta>(`/api/produtos?${params.toString()}`),
+  const { data, isPending, isFetching, isError, refetch } = useQuery({
+    queryKey: ['produtos', params.toString()],
+    queryFn: ({ signal }) => api<Resposta>(`/api/produtos?${params.toString()}`, { signal }),
     placeholderData: (anterior) => anterior,
   });
 
   const sincronizar = useMutation({
     mutationFn: async () => api('/api/integrations/bling/sync', { method: 'POST' }),
     onSuccess: () => {
+      toast.success('Carga do catálogo enfileirada.');
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ['produtos'] }), 8000);
     },
+    onError: (error) => toast.error(error.message),
   });
 
   function buscar(e: React.FormEvent) {
@@ -150,12 +157,13 @@ function ProdutosPage() {
     setLocalizacaoStatus('');
     setDisponibilidade('');
     setMlb('');
+    setImagem('');
     setLocalizacaoFiltro('');
     setPagina(1);
   }
 
   const temFiltro =
-    termo || conexao || situacao !== 'todos' || localizacaoStatus || disponibilidade || mlb || localizacaoFiltro;
+    termo || conexao || situacao !== 'todos' || localizacaoStatus || disponibilidade || mlb || imagem || localizacaoFiltro;
 
   const visivel = (chave: ChaveColuna) => colunas.includes(chave);
   const totalPaginas = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
@@ -182,18 +190,18 @@ function ProdutosPage() {
             <SlidersHorizontal className="mr-1.5 size-4" aria-hidden="true" />
             Colunas
           </Button>
-          <Button
+          {usuario?.papel === 'admin' && <Button
             variant="outline"
             size="sm"
             onClick={() => sincronizar.mutate()}
-            disabled={sincronizar.isPending}
+            disabled={sincronizar.isPending || !integracao?.chamadas_habilitadas}
           >
             <RefreshCw
               className={`mr-1.5 size-4 ${sincronizar.isPending ? 'animate-spin' : ''}`}
               aria-hidden="true"
             />
             Sincronizar
-          </Button>
+          </Button>}
         </div>
       </div>
 
@@ -238,7 +246,7 @@ function ProdutosPage() {
       <Card>
         <CardContent className="space-y-3 p-4">
           <form onSubmit={buscar} className="flex flex-wrap gap-2">
-            <div className="relative min-w-64 flex-1">
+            <div className="relative min-w-0 flex-1 basis-56">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
                 aria-hidden="true"
@@ -349,6 +357,14 @@ function ProdutosPage() {
               aria-label="Filtrar por bin"
               className="h-8 w-40 text-xs"
             />
+            <select value={imagem} onChange={(e) => {
+              setImagem(e.target.value as '' | 'com' | 'sem');
+              setPagina(1);
+            }} aria-label="Fotografia" className="h-10 rounded-md border border-input bg-background px-2 text-xs sm:h-8">
+              <option value="">Com ou sem foto</option>
+              <option value="com">Com foto</option>
+              <option value="sem">Sem foto</option>
+            </select>
           </div>
 
           {data?.resumo && (
@@ -393,6 +409,11 @@ function ProdutosPage() {
           {isPending ? (
             <div className="flex h-64 items-center justify-center">
               <span className="size-8 animate-pulse rounded-full bg-muted" />
+            </div>
+          ) : isError ? (
+            <div role="alert" className="space-y-2 p-4 text-sm">
+              <p>Não foi possível carregar o catálogo.</p>
+              <Button variant="outline" onClick={() => void refetch()}>Tentar novamente</Button>
             </div>
           ) : !data?.items.length ? (
             <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
@@ -523,8 +544,7 @@ function ProdutosPage() {
                 <tbody>
                   {data.items.map((p) => {
                     const fisico = Number(p.saldo_fisico ?? 0);
-                    const virtual = Number(p.saldo_virtual ?? 0);
-                    const disponivel = fisico - virtual;
+                    const disponivel = Number(p.saldo_virtual ?? 0);
                     return (
                       <tr key={p.id} className="border-b border-border hover:bg-muted/40">
                         <td className="py-2">
@@ -602,7 +622,7 @@ function ProdutosPage() {
                               <span className="text-muted-foreground"> disp.</span>
                             </div>
                             <div className="text-[11px] text-muted-foreground">
-                              {fisico} físico · {virtual} res.
+                              {fisico} físico · {Math.max(fisico - disponivel, 0)} res.
                             </div>
                           </td>
                         )}

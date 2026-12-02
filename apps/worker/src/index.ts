@@ -2,7 +2,7 @@ import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import pino from 'pino';
 import { Emitter } from '@socket.io/redis-emitter';
-import { createDb, createQueues, Storage } from '@wms/db';
+import { BlingThrottleError, createDb, createQueues, Storage } from '@wms/db';
 import { readEnv } from './env.js';
 import { QUEUE_NAMES, socketRedisKey } from '@wms/shared';
 import type { WorkerContext } from './context.js';
@@ -28,6 +28,10 @@ const storage = new Storage(env.STORAGE_DIR, db);
 const io = new Emitter(redis, { key: socketRedisKey(env.REDIS_URL) });
 
 const ctx: WorkerContext = { db, redis, queues: queues.queues, io, env, log, storage };
+const filaBling = ctx.queues['wms-sync-bling'];
+await filaBling.setGlobalConcurrency(1);
+if (env.BLING_REQUESTS_ENABLED) await filaBling.resume();
+else await filaBling.pause();
 
 const handlers: Record<string, (c: WorkerContext, job: any) => Promise<unknown>> = {
   'wms-sync-bling': handleSyncBling,
@@ -67,6 +71,14 @@ const workers = QUEUE_NAMES.map(
         // Uma sincronização por vez: duas syncs do mesmo token somariam o
         // ritmo e estourariam o limite de 3 req/s do Bling.
         concurrency: 1,
+        settings: {
+          backoffStrategy: (tentativas, tipo, erro) => {
+            if (tipo !== 'bling') return -1;
+            const atraso = (2 ** (tentativas - 1)) * 10_000;
+            const jitter = Math.floor(Math.random() * 5_000);
+            return Math.max(atraso + jitter, erro instanceof BlingThrottleError ? erro.retryAfterMs : 0);
+          },
+        },
       },
     ),
 );
@@ -87,37 +99,44 @@ log.info(`Worker WMS iniciado. Filas: ${QUEUE_NAMES.join(', ')}`);
 async function agendarSincronizacaoPeriodica() {
   const conexoes = await db
     .selectFrom('integracao_bling')
-    .select(['id', 'empresa_id', 'nome'])
+    .select(['id', 'empresa_id'])
     .where('encrypted_access_token', 'is not', null)
+    .where('empresa_bling_id', 'is not', null)
     .execute();
-  if (!conexoes.length) return;
-
-  for (const conexao of conexoes) {
-    await ctx.queues['wms-sync-bling']
-      .upsertJobScheduler(
-        `sync-bling-${conexao.id}`,
-        { every: env.WORKER_SYNC_EVERY_SECONDS * 1000 },
-        {
-          name: 'sync',
-          data: { empresaId: conexao.empresa_id, integracaoId: conexao.id },
-          opts: { attempts: 3, backoff: { type: 'exponential', delay: 5000 } },
-        },
-      )
-      .catch((error) =>
-        log.warn({ error, integracaoId: conexao.id }, 'Não foi possível agendar a sincronização periódica'),
-      );
+  const fila = ctx.queues['wms-sync-bling'];
+  const ativos = new Set(conexoes.map(({ id }) => `bling-incremental-${id}`));
+  for (const { key } of await fila.getJobSchedulers()) {
+    if ((key.startsWith('sync-bling-') || key.startsWith('bling-incremental-')) && !ativos.has(key)) {
+      await fila.removeJobScheduler(key);
+    }
   }
-  log.info(
-    { conexoes: conexoes.length, aCadaSegundos: env.WORKER_SYNC_EVERY_SECONDS },
-    'Sincronização periódica agendada',
+  const every = env.WORKER_SYNC_EVERY_SECONDS * 1000;
+  for (const conexao of conexoes) {
+    const key = `bling-incremental-${conexao.id}`;
+    const existente = await fila.getJobScheduler(key);
+    if (existente?.every === every) continue;
+    await fila.upsertJobScheduler(key, { every, startDate: new Date(Date.now() + every) }, {
+      name: 'sync',
+      data: { empresaId: conexao.empresa_id, integracaoId: conexao.id, modo: 'incremental' },
+      opts: { attempts: 3, backoff: { type: 'bling' } },
+    });
+  }
+}
+
+async function atualizarAgendas() {
+  await agendarSincronizacaoPeriodica().catch((error) =>
+    log.warn({ error }, 'Não foi possível atualizar as agendas do Bling'),
   );
 }
 
-await agendarSincronizacaoPeriodica();
-// Reagenda ao subir, para que uma reinicialização do worker não apague o job.
-setInterval(() => {
-  void agendarSincronizacaoPeriodica();
-}, env.WORKER_SYNC_EVERY_SECONDS * 1000).unref();
+if (env.BLING_REQUESTS_ENABLED) {
+  await atualizarAgendas();
+  setInterval(() => {
+    void atualizarAgendas();
+  }, Math.min(env.WORKER_SYNC_EVERY_SECONDS, 300) * 1000).unref();
+} else {
+  log.info('Chamadas ao Bling pausadas pela configuração do WMS.');
+}
 
 const shutdown = async () => {
   await Promise.all(workers.map((w) => w.close()));

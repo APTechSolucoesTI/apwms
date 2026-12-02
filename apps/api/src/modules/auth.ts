@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { verify } from '@node-rs/argon2';
 import { hashPassword } from '@wms/db';
-import { createSession } from '../plugins/auth.js';
+import { createSession, hashToken, sessionRoom } from '../plugins/auth.js';
 import { requireAuth, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
 
@@ -24,7 +24,7 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
     const body = loginSchema.parse(req.body);
     const usuario = await r.db
       .selectFrom('usuarios')
-      .select(['id', 'nome', 'email', 'senha_hash', 'papel', 'ativo'])
+      .select(['id', 'nome', 'email', 'senha_hash', 'ativo'])
       .where('email', '=', body.email.toLowerCase())
       .executeTakeFirst();
     if (!usuario || !usuario.ativo) throw new ApiError(401, 'invalid_credentials', 'E-mail ou senha inválidos.');
@@ -33,20 +33,22 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
 
     const vinculo = await r.db
       .selectFrom('empresa_usuarios')
-      .select('empresa_id')
+      .select(['empresa_id', 'papel'])
       .where('usuario_id', '=', usuario.id)
       .executeTakeFirst();
-    const empresaId = vinculo?.empresa_id ?? null;
-    if (!empresaId) throw new ApiError(409, 'no_empresa', 'Usuário sem empresa vinculada.');
+    if (!vinculo) throw new ApiError(409, 'no_empresa', 'Usuário sem empresa vinculada.');
 
-    const token = await createSession(r.db, usuario.id, empresaId, 30);
+    const token = await createSession(r.db, usuario.id, vinculo.empresa_id, 30);
     reply.setCookie('wms_session', token, { ...cookieOptions, maxAge: 2_592_000 });
-    return { id: usuario.id, nome: usuario.nome, email: usuario.email, papel: usuario.papel, empresa_id: empresaId };
+    return { id: usuario.id, nome: usuario.nome, email: usuario.email, papel: vinculo.papel, empresa_id: vinculo.empresa_id };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
-    if (req.ctx?.sessionHash) {
-      await r.db.deleteFrom('sessoes').where('token_hash', '=', req.ctx.sessionHash).execute();
+    const token = req.cookies.wms_session;
+    if (token) {
+      const sessionHash = req.ctx?.sessionHash ?? hashToken(token);
+      await r.db.deleteFrom('sessoes').where('token_hash', '=', sessionHash).execute();
+      r.io.in(sessionRoom(sessionHash)).disconnectSockets(true);
     }
     reply.clearCookie('wms_session', cookieOptions);
     return { success: true };
@@ -56,9 +58,9 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
     const c = requireAuth(req.ctx);
     const usuario = await r.db
       .selectFrom('usuarios')
-      .select(['id', 'nome', 'email', 'papel'])
+      .select(['id', 'nome', 'email'])
       .where('id', '=', c.userId)
       .executeTakeFirstOrThrow();
-    return { ...usuario, empresa_id: c.empresaId };
+    return { ...usuario, papel: c.papel, empresa_id: c.empresaId };
   });
 }

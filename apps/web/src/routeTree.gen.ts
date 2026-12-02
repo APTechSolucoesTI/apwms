@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppColetorRouteImport } from './routes/_app.coletor'
 import { Route as AppDashboardRouteImport } from './routes/_app.dashboard'
+import { Route as AppEstoqueRouteImport } from './routes/_app.estoque'
 import { Route as AppFullRouteImport } from './routes/_app.full'
 import { Route as AppProdutosRouteImport } from './routes/_app.produtos'
 import { Route as AppFullImportarRouteImport } from './routes/_app.full/importar'
@@ -38,6 +39,11 @@ const AppColetorRoute = AppColetorRouteImport.update({
 const AppDashboardRoute = AppDashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppEstoqueRoute = AppEstoqueRouteImport.update({
+  id: '/estoque',
+  path: '/estoque',
   getParentRoute: () => AppRoute,
 } as any)
 const AppFullRoute = AppFullRouteImport.update({
@@ -81,6 +87,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/coletor': typeof AppColetorRoute
   '/dashboard': typeof AppDashboardRoute
+  '/estoque': typeof AppEstoqueRoute
   '/full': typeof AppFullRouteWithChildren
   '/produtos': typeof AppProdutosRoute
   '/full/importar': typeof AppFullImportarRoute
@@ -94,6 +101,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/coletor': typeof AppColetorRoute
   '/dashboard': typeof AppDashboardRoute
+  '/estoque': typeof AppEstoqueRoute
   '/full': typeof AppFullRouteWithChildren
   '/produtos': typeof AppProdutosRoute
   '/full/importar': typeof AppFullImportarRoute
@@ -108,6 +116,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/_app/coletor': typeof AppColetorRoute
   '/_app/dashboard': typeof AppDashboardRoute
+  '/_app/estoque': typeof AppEstoqueRoute
   '/_app/full': typeof AppFullRouteWithChildren
   '/_app/produtos': typeof AppProdutosRoute
   '/_app/full/importar': typeof AppFullImportarRoute
@@ -123,6 +132,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/coletor'
     | '/dashboard'
+    | '/estoque'
     | '/full'
     | '/produtos'
     | '/full/importar'
@@ -136,6 +146,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/coletor'
     | '/dashboard'
+    | '/estoque'
     | '/full'
     | '/produtos'
     | '/full/importar'
@@ -149,6 +160,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/_app/coletor'
     | '/_app/dashboard'
+    | '/_app/estoque'
     | '/_app/full'
     | '/_app/produtos'
     | '/_app/full/importar'
@@ -191,6 +203,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard'
       fullPath: '/dashboard'
       preLoaderRoute: typeof AppDashboardRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/estoque': {
+      id: '/_app/estoque'
+      path: '/estoque'
+      fullPath: '/estoque'
+      preLoaderRoute: typeof AppEstoqueRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/full': {
@@ -259,6 +278,7 @@ const AppFullRouteWithChildren =
 interface AppRouteChildren {
   AppColetorRoute: typeof AppColetorRoute
   AppDashboardRoute: typeof AppDashboardRoute
+  AppEstoqueRoute: typeof AppEstoqueRoute
   AppFullRoute: typeof AppFullRouteWithChildren
   AppProdutosRoute: typeof AppProdutosRoute
   AppFullIdRoute: typeof AppFullIdRoute
@@ -270,6 +290,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppColetorRoute: AppColetorRoute,
   AppDashboardRoute: AppDashboardRoute,
+  AppEstoqueRoute: AppEstoqueRoute,
   AppFullRoute: AppFullRouteWithChildren,
   AppProdutosRoute: AppProdutosRoute,
   AppFullIdRoute: AppFullIdRoute,

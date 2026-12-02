@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc6 -p tsconfig.build.json",
     "typecheck": "tsc6 --noEmit",
-    "test": "vitest run --exclude \"**/integration/**\"",
+    "test": "vitest run --exclude \"**/integration/**\" --exclude \"**/dist/**\"",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
     "codegen": "tsx src/codegen.ts"

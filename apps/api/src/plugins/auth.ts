@@ -5,29 +5,42 @@ import type { RequestContext } from '../authz/context.js';
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 export const newToken = () => randomBytes(32).toString('base64url');
+export const sessionRoom = (sessionHash: string) => `sessao:${sessionHash}`;
 
-export async function contextForToken(
+export function contextForToken(
   db: Kysely<DB>,
   token: string,
   ip: string,
   requestId: string,
 ): Promise<RequestContext | null> {
-  const hash = hashToken(token);
+  return contextForSessionHash(db, hashToken(token), ip, requestId);
+}
+
+export async function contextForSessionHash(
+  db: Kysely<DB>,
+  sessionHash: string,
+  ip: string,
+  requestId: string,
+): Promise<RequestContext | null> {
   const session = await db
     .selectFrom('sessoes')
     .innerJoin('usuarios', 'usuarios.id', 'sessoes.usuario_id')
-    .select(['sessoes.usuario_id', 'usuarios.papel', 'sessoes.empresa_id'])
-    .where('sessoes.token_hash', '=', hash)
+    .innerJoin('empresa_usuarios', (join) => join
+      .onRef('empresa_usuarios.usuario_id', '=', 'sessoes.usuario_id')
+      .onRef('empresa_usuarios.empresa_id', '=', 'sessoes.empresa_id'))
+    .select(['empresa_usuarios.usuario_id', 'empresa_usuarios.papel', 'empresa_usuarios.empresa_id'])
+    .where('usuarios.ativo', '=', true)
+    .where('sessoes.token_hash', '=', sessionHash)
     .where('sessoes.expires_at', '>', new Date())
     .executeTakeFirst();
   if (!session) return null;
   return {
     userId: session.usuario_id,
-    empresaId: session.empresa_id ?? null,
-    papel: session.papel ?? null,
+    empresaId: session.empresa_id,
+    papel: session.papel,
     requestId,
     ip,
-    sessionHash: hash,
+    sessionHash,
   };
 }
 

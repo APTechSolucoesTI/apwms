@@ -12,12 +12,14 @@ export async function queueHealthCounts(queue: Queue) {
   };
 }
 
-export function createQueues(redisUrl: string): {
+export function createQueues(redisUrl: string, produtorHttp = false): {
   queues: Record<QueueName, Queue>;
   connection: Redis;
   close: () => Promise<void>;
 } {
-  const connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
+  const connection = new Redis(redisUrl, produtorHttp
+    ? { maxRetriesPerRequest: 1, connectTimeout: 1000, commandTimeout: 1500 }
+    : { maxRetriesPerRequest: null });
   const queues = Object.fromEntries(
     QUEUE_NAMES.map((name) => [
       name,

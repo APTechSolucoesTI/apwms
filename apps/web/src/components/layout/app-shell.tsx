@@ -2,13 +2,14 @@ import { Outlet, useNavigate, useLocation } from '@tanstack/react-router';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { LayoutDashboard, Package, CheckCircle2, ScanLine, Settings, LogOut, Menu, X } from 'lucide-react';
+import { LayoutDashboard, Package, Warehouse, CheckCircle2, ScanLine, Settings, LogOut, Menu, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useRealtimeInvalidation } from '@/hooks/use-realtime';
 
 const navigation = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/produtos', label: 'Produtos', icon: Package },
+  { to: '/estoque', label: 'Estoque físico', icon: Warehouse },
   { to: '/full', label: 'Full', icon: CheckCircle2 },
   { to: '/coletor', label: 'Coletor', icon: ScanLine },
   { to: '/settings/integracao', label: 'Integrações', icon: Settings },
@@ -36,7 +37,7 @@ export function AppShell() {
   return (
     <div className="flex h-dvh w-full bg-background text-foreground">
       <aside
-        className={`flex shrink-0 flex-col border-r border-border bg-card transition-all duration-300 ${
+        className={`flex shrink-0 flex-col border-r border-border bg-card lg:transition-[width] lg:duration-200 motion-reduce:transition-none ${
           sidebarOpen ? 'w-14 lg:w-64' : 'w-14 overflow-hidden lg:w-16'
         }`}
       >
@@ -48,7 +49,7 @@ export function AppShell() {
           </div>
           {sidebarOpen && <span className="hidden font-semibold tracking-tight lg:inline">WMS Nadel</span>}
         </div>
-        <nav className="flex-1 px-2 py-4 space-y-1">
+        <nav aria-label="Menu principal" className="flex-1 px-2 py-4 space-y-1">
           {navigation.map((item) => {
             const active = location.pathname.startsWith(item.to);
             return (
@@ -103,9 +104,6 @@ export function AppShell() {
               <Menu className="size-5" aria-hidden="true" />
             </button>
             <span className="font-semibold text-sm">Nadel WMS</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm">Perfil</Button>
           </div>
         </header>
         <main className="flex-1 overflow-y-auto p-3 sm:p-6">

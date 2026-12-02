@@ -8,3 +8,4 @@ export { loadRootEnv, resolveWorkspacePath, workspaceRoot } from './config.js';
 export { createQueues } from './queues.js';
 export { Storage } from './storage.js';
 export { hashPassword } from './auth.js';
+export { BlingRateLimiter, BlingThrottleError, blingRateScope, parseBlingRetryAfter, recordBlingThrottle } from './bling-rate-limit.js';
