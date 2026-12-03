@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 export const webhookEnvelopeSchema = z.object({
-  eventId: z.string().uuid(),
+  // O exemplo oficial usa a forma de UUID com uma variante fora do RFC 9562.
+  eventId: z.guid(),
   date: z.coerce.date(),
   version: z.string(),
   event: z.string(),
@@ -15,6 +16,12 @@ export const webhookEnvelopeSchema = z.object({
 });
 
 export type WebhookEnvelope = z.infer<typeof webhookEnvelopeSchema>;
+
+export const blingCatalogWebhookEventSchema = z.enum([
+  'product.created', 'product.updated', 'product.deleted',
+  'stock.created', 'stock.updated', 'stock.deleted', 'virtual_stock.updated',
+  'product_supplier.created', 'product_supplier.updated', 'product_supplier.deleted',
+]);
 
 export const blingStockPayloadSchema = z.object({
   produto: z.object({ id: z.number() }),

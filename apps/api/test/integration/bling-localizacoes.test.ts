@@ -14,6 +14,7 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
   const empresas = [randomUUID(), randomUUID()];
   const [empresaId, outraEmpresaId] = empresas as [string, string];
   const produtoId = randomUUID();
+  const usuarioId = randomUUID();
   const posicaoId = randomUUID();
   const depositoId = randomUUID();
   const depositoOutraEmpresa = randomUUID();
@@ -25,6 +26,9 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
       .insertInto('empresas')
       .values(empresas.map((id) => ({ id, slug: id, nome: 'Empresa teste' })))
       .execute();
+    await db.insertInto('usuarios').values({
+      id: usuarioId, nome: 'Operador de teste', email: usuarioId + '@example.test', senha_hash: 'nao-usado',
+    }).execute();
     await db
       .insertInto('produtos')
       .values({
@@ -50,7 +54,7 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
       req.ctx = {
         empresaId: req.headers['x-test-company'] === 'outra' ? outraEmpresaId : empresaId,
         papel: 'admin',
-        userId: randomUUID(),
+        userId: usuarioId,
         requestId: req.id,
         ip: req.ip,
         sessionHash: 'teste',
@@ -83,6 +87,7 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
   afterAll(async () => {
     await app.close();
     await db.deleteFrom('empresas').where('id', 'in', empresas).execute();
+    await db.deleteFrom('usuarios').where('id', '=', usuarioId).execute();
     await db.destroy();
   });
 
@@ -99,6 +104,47 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
         .where('id', '=', posicaoId)
         .executeTakeFirst(),
     ).toEqual({ principal: true });
+  });
+
+  it('reserva cadastro ao Bling e mantém a edição da configuração operacional', async () => {
+    const integracaoId = randomUUID();
+    await db.insertInto('integracao_bling').values({
+      id: integracaoId, empresa_id: empresaId, client_id: 'teste-cadastro-oficial',
+    }).execute();
+    const oficialId = (await db.insertInto('produtos').values({
+      empresa_id: empresaId, integracao_id: integracaoId, id_bling: 1802001,
+      codigo: 'OFICIAL', nome: 'Nome do Bling',
+    }).returning('id').executeTakeFirstOrThrow()).id;
+    const target = `/api/produtos/${oficialId}`;
+
+    const cadastro = await app.inject({ method: 'PATCH', url: target, payload: { nome: 'Nome local' } });
+    expect(cadastro.statusCode).toBe(409);
+    expect(cadastro.json()).toEqual({ code: 'cadastro_bling' });
+
+    const operacao = await app.inject({
+      method: 'PATCH', url: target, payload: { modo_separacao: 'medida', orientacao_medida: 'Validar comprimento' },
+    });
+    expect(operacao.statusCode).toBe(200);
+    expect(operacao.json()).toMatchObject({ nome: 'Nome do Bling', modo_separacao: 'medida' });
+  });
+
+  it('exibe o pai e as variações somente da conta Bling do produto', async () => {
+    const conexao = randomUUID();
+    const outraConexao = randomUUID();
+    await db.insertInto('integracao_bling').values([
+      { id: conexao, empresa_id: empresaId, nome: 'Conta principal', client_id: 'conta-principal' },
+      { id: outraConexao, empresa_id: empresaId, nome: 'Conta secundária', client_id: 'conta-secundaria' },
+    ]).execute();
+    const [pai, filha] = await db.insertInto('produtos').values([
+      { empresa_id: empresaId, integracao_id: conexao, id_bling: 1802101, codigo: 'PAI', nome: 'Produto pai', formato: 'V' },
+      { empresa_id: empresaId, integracao_id: conexao, id_bling: 1802102, id_bling_produto_pai: 1802101, codigo: 'AZUL', nome: 'Produto azul' },
+      { empresa_id: empresaId, integracao_id: outraConexao, id_bling: 1802103, id_bling_produto_pai: 1802101, codigo: 'VERDE', nome: 'Outra conta' },
+    ]).returning('id').execute();
+
+    const respostaPai = await app.inject({ url: `/api/produtos/${pai!.id}` });
+    expect(respostaPai.json().variacoes).toMatchObject([{ id: filha!.id, codigo: 'AZUL' }]);
+    const respostaFilha = await app.inject({ url: `/api/produtos/${filha!.id}` });
+    expect(respostaFilha.json().produto_pai).toMatchObject({ id: pai!.id, codigo: 'PAI' });
   });
 
   it('impede diminuir a quantidade abaixo da reserva existente ou remover posição reservada', async () => {

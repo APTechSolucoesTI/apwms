@@ -1,277 +1,287 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Check, X, Package, AlertTriangle, Ruler, Loader2 } from 'lucide-react';
-import { api } from '@/lib/api';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
+import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleAlert, ClipboardList, LockKeyhole, MapPin, Package, PackageCheck, Pause, Undo2 } from 'lucide-react';
+import { toast } from 'sonner';
+import { api, ApiError } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
+import { ConfirmacaoColetor } from './confirmacao-coletor';
+import { CarregandoColetor, EstadoColetor } from './estado-coletor';
+import { PainelLeitura } from './painel-leitura';
+import {
+  estaConferido, exibicaoItem, formatarQuantidade, proximoItemPendente, remessaAberta,
+  type AtualizacaoItem, type ItemSeparacao, type RegistroSeparacao,
+} from './separacao';
 
-export type ItemSeparacao = {
-  id: string;
-  sku: string | null;
-  mlb_id: string | null;
-  titulo: string | null;
-  ean: string | null;
-  qtd_solicitada: number;
-  qtd_confirmada: number;
-  qtd_coletada: number;
-  bin: string | null;
-  status_item: string;
-  imagem_url?: string | null;
-  /** Formato do produto no Bling: S simples, V variação, E composição. */
-  formato?: string | null;
-  /** Modo de separação configurado: unidade, kit ou medida. */
-  modo_separacao?: 'unidade' | 'kit' | 'medida' | null;
-  /** Orientação exibida no coletor para produtos por medida. */
-  orientacao_medida?: string | null;
-  /** Componentes do kit, quando aplicável. */
-  componentes?: { id: string; sku: string | null; nome: string | null; quantidade: number; conferido: boolean }[];
-};
+type UltimoRegistro = { item: AtualizacaoItem; quantidadeAnterior: number };
+type Comando = { itemId: string; registro: RegistroSeparacao } | { desfazer: UltimoRegistro };
 
-/**
- * Wizard de separação do coletor.
- *
- * Regras:
- * - Item simples: um toque em "Conferiu" avança a quantidade.
- * - Kit: apita a caixa do kit e exige conferir cada componente.
- * - Produto por medida (mangueira): campo livre de metros + justificativa.
- * - "Voltar" desfaz o último passo sem cancelar a remessa.
- */
-export function WizardSeparacao({ remessaId }: { remessaId: string }) {
-  const queryClient = useQueryClient();
-  const { data: itens, isPending } = useQuery({
+function itensQuery(remessaId: string) {
+  return queryOptions({
     queryKey: ['separacao-itens', remessaId],
-    queryFn: async () =>
-      api<{ itens: ItemSeparacao[] }>(`/api/separacao/remessa/${remessaId}/itens`),
+    queryFn: ({ signal }) => api<{ itens: ItemSeparacao[] }>(`/api/separacao/remessa/${remessaId}/itens`, { signal }),
+    staleTime: 0,
   });
+}
 
-  const [indice, setIndice] = useState(0);
-  const [metros, setMetros] = useState('');
-  const [justificativa, setJustificativa] = useState('');
-  const [historico, setHistorico] = useState<{ itemId: string; qtdAnterior: number; indice: number }[]>([]);
+export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: string; voltarParaFila: () => void }) {
+  const queryClient = useQueryClient();
+  const opcoesItens = itensQuery(remessaId);
+  const separacao = useQuery(opcoesItens);
+  const remessa = useQuery({
+    queryKey: ['remessa', remessaId],
+    queryFn: ({ signal }) => api<{ remessa: { id_remessa_ml: string; status_wms: string } }>(`/api/remessas-full/${remessaId}`, { signal }),
+  });
+  const processando = useRef(false);
+  const [itemAtivo, setItemAtivo] = useState<string>();
+  const [revisaoLeitor, setRevisaoLeitor] = useState(0);
+  const [ultimoRegistro, setUltimoRegistro] = useState<UltimoRegistro>();
+  const [dialogo, setDialogo] = useState<'pausa' | 'desfazer' | null>(null);
+  const [notificacao, setNotificacao] = useState<{ tipo: 'erro' | 'sucesso'; texto: string }>();
+  const [sincronizar, setSincronizar] = useState(false);
 
-  const conferir = useMutation({
-    mutationFn: async (payload: { itemId: string; ok: boolean; qtdColetada?: number }) => {
-      return api(`/api/separacao/item/${payload.itemId}/conferir`, {
-        method: 'POST',
-        body: { ok: payload.ok, qtd_coletada: payload.qtdColetada },
+  const gravar = useMutation({
+    mutationFn: async (comando: Comando) => {
+      if ('desfazer' in comando) {
+        const { item: anterior, quantidadeAnterior } = comando.desfazer;
+        const { itens } = await queryClient.fetchQuery(opcoesItens);
+        const persistido = itens.find(({ id }) => id === anterior.id);
+        if (!persistido || persistido.atualizado_em !== anterior.atualizado_em) {
+          throw new ApiError(409, 'item_modificado', 'Este item foi atualizado desde a última leitura. Confira a quantidade atual na lista.');
+        }
+        return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${anterior.id}/voltar`, {
+          method: 'POST', body: { qtd_coletada: quantidadeAnterior },
+        });
+      }
+      const { itemId, registro } = comando;
+      return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${itemId}/conferir`, {
+        method: 'POST', body: { ok: registro.ok, qtd_coletada: registro.qtdColetada, observacao: registro.observacao },
       });
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['separacao-itens', remessaId] }),
   });
 
-  const voltar = useMutation({
-    mutationFn: async (payload: { itemId: string; qtdColetada: number }) => {
-      return api(`/api/separacao/item/${payload.itemId}/voltar`, {
-        method: 'POST',
-        body: { qtd_coletada: payload.qtdColetada },
+  const lista = separacao.data?.itens ?? [];
+  const selecionado = lista.find((atual) => atual.id === itemAtivo && !estaConferido(atual));
+  const item = selecionado ?? proximoItemPendente(lista);
+  const concluidos = lista.filter(estaConferido).length;
+  const tituloRemessa = remessa.data?.remessa.id_remessa_ml;
+  const bloqueada = Boolean(remessa.data && !remessaAberta(remessa.data.remessa.status_wms));
+  const erro = remessa.error ?? separacao.error;
+  const restrita = erro instanceof ApiError && [401, 403, 404].includes(erro.status);
+  const carregando = remessa.isPending || separacao.isPending;
+
+  async function atualizarItens() {
+    const resultado = await separacao.refetch();
+    if (resultado.isSuccess) setSincronizar(false);
+    return resultado.isSuccess;
+  }
+
+  async function executar(comando: Comando, quantidadeAnterior?: number) {
+    if (processando.current || bloqueada || sincronizar) return false;
+    processando.current = true;
+    setNotificacao(undefined);
+    try {
+      const { item: atualizado } = await gravar.mutateAsync(comando);
+      await queryClient.cancelQueries({ queryKey: opcoesItens.queryKey });
+      let itensAtuais: ItemSeparacao[] = [];
+      queryClient.setQueryData(opcoesItens.queryKey, (anterior) => {
+        if (!anterior) return anterior;
+        itensAtuais = anterior.itens.map((linha) => linha.id === atualizado.id ? { ...linha, ...atualizado } : linha);
+        return { itens: itensAtuais };
       });
-    },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['separacao-itens', remessaId] }),
-  });
-
-  if (isPending) {
-    return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <Loader2 className="size-8 animate-spin text-muted-foreground" aria-hidden="true" />
-      </div>
-    );
+      if ('desfazer' in comando) {
+        setUltimoRegistro(undefined);
+        setItemAtivo(atualizado.id);
+        setRevisaoLeitor((revisao) => revisao + 1);
+        setNotificacao({ tipo: 'sucesso', texto: 'Última confirmação desfeita.' });
+      } else if (comando.registro.ok) {
+        setUltimoRegistro({ item: atualizado, quantidadeAnterior: quantidadeAnterior ?? 0 });
+        const salvo = itensAtuais.find((linha) => linha.id === atualizado.id);
+        if (salvo && estaConferido(salvo)) {
+          setItemAtivo(proximoItemPendente(itensAtuais, atualizado.id)?.id);
+          setNotificacao({ tipo: 'sucesso', texto: 'Item conferido.' });
+        } else {
+          setItemAtivo(atualizado.id);
+          setNotificacao({ tipo: 'sucesso', texto: 'Quantidade registrada. Continue neste item.' });
+        }
+      } else {
+        setUltimoRegistro(undefined);
+        setNotificacao({ tipo: 'sucesso', texto: 'Divergência registrada. Este item precisa de nova conferência.' });
+      }
+      if (atualizado.status_item !== 'erro' && 'vibrate' in navigator) navigator.vibrate(35);
+      void queryClient.invalidateQueries({ queryKey: opcoesItens.queryKey });
+      return true;
+    } catch (falha) {
+      if (falha instanceof ApiError && falha.code === 'item_modificado') {
+        setUltimoRegistro(undefined);
+        setNotificacao({ tipo: 'erro', texto: falha.message });
+      } else if (falha instanceof ApiError && falha.code === 'separacao_fechada') {
+        setNotificacao({ tipo: 'erro', texto: 'A remessa foi encerrada para separação. Volte à fila para continuar.' });
+        void remessa.refetch();
+      } else if (!(falha instanceof ApiError) || falha.status === 0 || falha.status >= 500) {
+        setSincronizar(true);
+        setNotificacao({ tipo: 'erro', texto: 'Não foi possível confirmar o resultado. Confira a quantidade registrada antes de repetir a leitura.' });
+        await atualizarItens();
+      } else {
+        setNotificacao({ tipo: 'erro', texto: falha.status === 409 ? falha.message : 'Não foi possível registrar a conferência. Tente novamente.' });
+      }
+      return false;
+    } finally {
+      processando.current = false;
+    }
   }
 
-  const lista = itens?.itens ?? [];
-  if (!lista.length) {
-    return (
-      <div className="flex min-h-[60vh] flex-col items-center justify-center gap-2 text-muted-foreground">
-        <Package className="size-10" aria-hidden="true" />
-        <p>Nenhum item para separar nesta remessa.</p>
-      </div>
-    );
+  function pausar() {
+    voltarParaFila();
+    toast.success('Separação pausada', { description: 'O progresso registrado fica disponível ao reabrir a remessa.' });
   }
-
-  const item = lista[indice] ?? lista[0]!;
-  const totalConfirmado = lista.reduce((soma, i) => soma + Number(i.qtd_confirmada ?? 0), 0);
-  const totalColetado = lista.reduce((soma, i) => soma + Number(i.qtd_coletada ?? 0), 0);
-  const progresso = totalConfirmado ? Math.round((totalColetado / totalConfirmado) * 100) : 0;
-  const concluidos = lista.filter((i) => i.status_item === 'conferido').length;
-
-  function avancar() {
-    setIndice((atual) => (atual + 1) % lista.length);
-  }
-
-  function registrarHistorico(qtdAnterior: number) {
-    setHistorico((h) => [...h, { itemId: item.id, qtdAnterior, indice }]);
-  }
-
-  function desfazer() {
-    const ultimo = historico[historico.length - 1];
-    if (!ultimo) return;
-    voltar.mutate({ itemId: ultimo.itemId, qtdColetada: ultimo.qtdAnterior });
-    setHistorico((h) => h.slice(0, -1));
-    // Volta o operador para o item desfeito: sem isso ele continua no item
-    // seguinte e não vê que o anterior voltou a pendente.
-    if (ultimo.indice !== undefined) setIndice(ultimo.indice);
-  }
-
-  const kit = item.modo_separacao === 'kit' && item.componentes?.length;
-  const medida = item.modo_separacao === 'medida';
 
   return (
-    <div className="mx-auto flex min-h-[100dvh] max-w-2xl flex-col gap-4 p-4 pb-24">
-      <header className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" aria-label="Voltar" onClick={() => window.history.back()}>
-          <ArrowLeft className="size-5" aria-hidden="true" />
-        </Button>
-        <div className="flex-1">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>
-              Item {indice + 1} de {lista.length}
-            </span>
-            <span>{concluidos} concluídos</span>
-          </div>
-          <Progress value={progresso} className="mt-1 h-1.5" />
+    <div className="mx-auto max-w-5xl space-y-3 sm:space-y-4">
+      <header className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <Button type="button" variant="ghost" size="sm" className="-ml-2 min-h-11 px-2 text-primary-strong"
+            disabled={gravar.isPending} onClick={() => item && !bloqueada ? setDialogo('pausa') : voltarParaFila()}>
+            <ArrowLeft className="size-4" aria-hidden="true" /> Fila de separação
+          </Button>
+          <h1 className="text-3xl leading-9 font-bold">Separação</h1>
+          {tituloRemessa && <p className="mt-0.5 text-xs text-muted-foreground">Remessa <span className="font-mono font-semibold break-all text-foreground">{tituloRemessa}</span></p>}
         </div>
+        {item && !bloqueada && !restrita && (
+          <Button type="button" variant="outline" size="sm" className="mt-1 min-h-11 shrink-0 px-3"
+            disabled={gravar.isPending} onClick={() => setDialogo('pausa')}>
+            <Pause className="size-4" aria-hidden="true" /> Pausar
+          </Button>
+        )}
       </header>
 
-      <Card className="overflow-hidden">
-        {item.imagem_url && (
-          <div className="aspect-square w-full bg-muted">
-            <img src={item.imagem_url} alt={item.titulo ?? item.sku ?? 'Produto'} className="size-full object-contain" />
-          </div>
-        )}
-        <CardContent className="space-y-4 p-5">
-          <div>
-            <h1 className="text-xl font-semibold leading-tight">{item.titulo ?? 'Item sem título'}</h1>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {item.sku && <Badge variant="outline" className="font-mono">{item.sku}</Badge>}
-              {item.mlb_id && <Badge variant="outline" className="font-mono">{item.mlb_id}</Badge>}
-              {item.ean && <Badge variant="outline" className="font-mono">{item.ean}</Badge>}
+      {carregando && !restrita ? <CarregandoColetor mensagem="Carregando itens da remessa…" /> : restrita || (erro && (!separacao.data || !remessa.data)) ? (
+        <EstadoColetor icon={restrita ? LockKeyhole : CircleAlert} erro
+          titulo={erro instanceof ApiError && erro.status === 404 ? 'Remessa não encontrada' : restrita ? 'Acesso restrito' : 'Não foi possível carregar a separação'}
+          descricao={restrita ? 'Volte à fila para consultar as remessas disponíveis.' : 'Verifique a conexão e tente carregar os itens novamente.'}>
+          <Button variant="outline" onClick={restrita ? voltarParaFila : () => { void separacao.refetch(); void remessa.refetch(); }}>
+            {restrita ? 'Voltar à fila' : 'Tentar novamente'}
+          </Button>
+        </EstadoColetor>
+      ) : bloqueada ? (
+        <EstadoColetor icon={PackageCheck} titulo="Separação encerrada" descricao="Acompanhe a situação desta remessa na tela de detalhes.">
+          <Button asChild><Link to="/full/$id" params={{ id: remessaId }}>Ver remessa <ArrowRight className="size-4" aria-hidden="true" /></Link></Button>
+        </EstadoColetor>
+      ) : !lista.length ? (
+        <EstadoColetor icon={ClipboardList} titulo="Esta remessa está sem itens" descricao="Os produtos aparecerão aqui quando estiverem disponíveis na remessa.">
+          <Button variant="outline" onClick={() => void atualizarItens()}>Atualizar itens</Button>
+        </EstadoColetor>
+      ) : (
+        <>
+          <Card className="gap-2 p-3 sm:px-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-semibold">Progresso da remessa</span>
+              <span className="text-xs text-muted-foreground"><strong className="font-mono font-semibold text-foreground">{concluidos}/{lista.length}</strong> {lista.length === 1 ? 'item conferido' : 'itens conferidos'}</span>
             </div>
-          </div>
+            <Progress value={concluidos} max={lista.length} aria-label="Progresso da remessa" aria-valuetext={`${concluidos} de ${lista.length} itens conferidos`} className="h-1.5" />
+          </Card>
 
-          <div className="grid grid-cols-3 gap-3 rounded-lg bg-muted/60 p-3 text-center">
-            <div>
-              <div className="text-xs text-muted-foreground">Bin</div>
-              <div className="font-mono text-sm font-semibold">{item.bin || '—'}</div>
-            </div>
-            <div>
-              <div className="text-xs text-muted-foreground">Solicitado</div>
-              <div className="text-sm font-semibold">{Number(item.qtd_solicitada ?? 0)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-muted-foreground">Coletado</div>
-              <div className="text-sm font-semibold">
-                {Number(item.qtd_coletada ?? 0)} / {Number(item.qtd_confirmada ?? 0)}
-              </div>
-            </div>
-          </div>
-
-          {kit && (
-            <div className="space-y-2 rounded-lg border border-border p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Package className="size-4" aria-hidden="true" />
-                Kit — confira cada componente
-              </div>
-              {item.componentes?.map((componente) => (
-                <div
-                  key={componente.id}
-                  className={`flex items-center justify-between rounded-md px-3 py-2 text-sm ${
-                    componente.conferido ? 'bg-success-bg text-success-fg' : 'bg-muted'
-                  }`}
-                >
-                  <span className="font-mono text-xs">{componente.sku ?? componente.nome}</span>
-                  <span className="flex items-center gap-2">
-                    <span className="text-xs">×{componente.quantidade}</span>
-                    {componente.conferido && <Check className="size-4" aria-hidden="true" />}
-                  </span>
-                </div>
-              ))}
+          {notificacao && (
+            <div role={notificacao.tipo === 'erro' ? 'alert' : 'status'} className={`flex items-center gap-2 rounded-md px-3 py-2 text-xs ${notificacao.tipo === 'erro' ? 'bg-danger-bg text-danger-fg' : 'bg-success-bg text-success-fg'}`}>
+              {notificacao.tipo === 'erro' ? <CircleAlert className="size-4 shrink-0" aria-hidden="true" /> : <Check className="size-4 shrink-0" aria-hidden="true" />}
+              <span>{notificacao.texto}</span>
+              {sincronizar && <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={() => void atualizarItens()}>Atualizar</Button>}
             </div>
           )}
 
-          {medida && (
-            <div className="space-y-3 rounded-lg border border-warning/40 bg-warning-bg p-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-warning-fg">
-                <Ruler className="size-4" aria-hidden="true" />
-                Produto por medida — informe a metragem
-              </div>
-              {item.orientacao_medida && (
-                <p className="text-xs text-warning-fg">{item.orientacao_medida}</p>
-              )}
-              <div className="space-y-1">
-                <Label htmlFor="metros">Metros necessários</Label>
-                <Input
-                  id="metros"
-                  type="number"
-                  inputMode="decimal"
-                  min="0"
-                  step="0.1"
-                  value={metros}
-                  onChange={(e) => setMetros(e.target.value)}
-                  placeholder="Ex.: 12,5"
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="justificativa">Como e por que</Label>
-                <Input
-                  id="justificativa"
-                  value={justificativa}
-                  onChange={(e) => setJustificativa(e.target.value)}
-                  placeholder="Ex.: corte da peça para o pedido X"
-                />
-              </div>
+          {item ? (
+            <div className="grid items-start gap-3 sm:gap-4 lg:grid-cols-[1.12fr_1fr]">
+              <ProdutoAtual key={`produto-${item.id}`} item={item} indice={lista.indexOf(item) + 1} />
+              <PainelLeitura key={`leitor-${item.id}-${revisaoLeitor}`} item={item} ocupado={gravar.isPending} indisponivel={sincronizar}
+                registrar={(registro) => executar({ itemId: item.id, registro }, Number(item.qtd_coletada))} />
             </div>
+          ) : (
+            <EstadoColetor icon={PackageCheck} titulo="Separação concluída" descricao="Todos os itens conferem com a remessa. Abra os detalhes para registrar a nota fiscal e fazer a conferência final.">
+              <Button asChild><Link to="/full/$id" params={{ id: remessaId }}>Abrir conferência final <ArrowRight className="size-4" aria-hidden="true" /></Link></Button>
+            </EstadoColetor>
           )}
-        </CardContent>
-      </Card>
 
-      {item.status_item === 'erro' && (
-        <div className="flex items-start gap-2 rounded-lg bg-danger-bg p-3 text-sm text-danger-fg">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <div>
-            <div className="font-semibold">Etiqueta errada neste item.</div>
-            <p className="text-xs">Confira o código de barras no produto antes de confirmar novamente.</p>
+          <Card className="gap-0 p-0">
+            <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-2 border-b px-3 sm:px-4">
+              <h2 className="text-sm font-semibold">Roteiro da remessa</h2>
+              {ultimoRegistro && <Button type="button" variant="ghost" size="sm" className="min-h-11 px-2 text-primary-strong" disabled={gravar.isPending || sincronizar}
+                onClick={() => setDialogo('desfazer')}><Undo2 className="size-4" aria-hidden="true" /> Desfazer última confirmação</Button>}
+            </div>
+            <details className="group px-3 sm:px-4">
+              <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-2 text-sm text-muted-foreground [&::-webkit-details-marker]:hidden">
+                <span>{lista.length - concluidos} {lista.length - concluidos === 1 ? 'item pendente' : 'itens pendentes'}</span>
+                <ChevronDown className="size-4 group-open:rotate-180" aria-hidden="true" />
+              </summary>
+              <ol className="divide-y border-t pb-1">
+                {lista.map((linha, indice) => (
+                  <li key={linha.id}>
+                    <button type="button" disabled={estaConferido(linha) || gravar.isPending} aria-current={item?.id === linha.id ? 'step' : undefined}
+                      className="flex min-h-12 w-full items-center gap-3 rounded-md px-1 py-2 text-left enabled:hover:bg-muted/60"
+                      onClick={() => { setItemAtivo(linha.id); setNotificacao(undefined); }}>
+                      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted font-mono text-xs text-foreground">
+                        {estaConferido(linha) ? <Check aria-label="Conferido" className="size-4 text-success-fg" /> : indice + 1}
+                      </span>
+                      <span className="min-w-0 flex-1 break-words"><span className="block text-sm font-medium">{exibicaoItem(linha)}</span><span className="font-mono text-xs text-muted-foreground">{linha.bin || 'Sem endereço'}</span></span>
+                      {linha.status_item === 'erro' && <Badge variant="danger">Divergência</Badge>}
+                      {item?.id === linha.id && <Badge variant="outline">Atual</Badge>}
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          </Card>
+        </>
+      )}
+      {dialogo === 'pausa' && (
+        <ConfirmacaoColetor titulo="Pausar separação?" descricao="As confirmações feitas ficam salvas. Para continuar, reabra esta remessa na fila. Códigos digitados e etapas ainda em edição serão descartados."
+          acao="Pausar e voltar à fila" confirmar={pausar} cancelar={() => setDialogo(null)} />
+      )}
+      {dialogo === 'desfazer' && ultimoRegistro && (
+        <ConfirmacaoColetor titulo="Desfazer última confirmação?" descricao={`O item voltará para conferência com a quantidade anterior (${formatarQuantidade(ultimoRegistro.quantidadeAnterior)}).`}
+          acao="Desfazer confirmação" confirmar={() => { setDialogo(null); void executar({ desfazer: ultimoRegistro }); }} cancelar={() => setDialogo(null)} />
+      )}
+    </div>
+  );
+}
+
+function ProdutoAtual({ item, indice }: { item: ItemSeparacao; indice: number }) {
+  const [imagemFalhou, setImagemFalhou] = useState(false);
+  const unidade = item.modo_separacao === 'medida' ? 'm' : item.modo_separacao === 'kit' ? 'kit' : 'un.';
+  const confirmada = Number(item.qtd_confirmada);
+  const coletada = Number(item.qtd_coletada);
+  return (
+    <Card className="gap-0 overflow-hidden p-0">
+      <div className="grid grid-cols-[1fr_auto] items-start border-b bg-navigation-active text-navigation-active-foreground">
+        <div className="flex min-w-0 items-start gap-2 px-3 py-3 sm:px-4">
+          <MapPin className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="text-xs font-semibold">Endereço de coleta</p>
+            <p className={item.bin ? 'break-all font-mono text-xl font-bold leading-7' : 'text-sm font-medium leading-7'}>{item.bin || 'Sem endereço'}</p>
           </div>
         </div>
-      )}
-
-      <div className="fixed inset-x-0 bottom-0 border-t border-border bg-card/95 p-4 backdrop-blur">
-        <div className="mx-auto flex max-w-2xl items-center gap-3">
-          <Button variant="outline" size="lg" onClick={desfazer} disabled={!historico.length} className="h-14 px-5">
-            <ArrowLeft className="size-5" aria-hidden="true" />
-            Voltar
-          </Button>
-          <Button
-            size="lg"
-            variant="outline"
-            className="h-14 flex-1 border-danger/40 text-danger hover:bg-danger-bg"
-            onClick={() => {
-              registrarHistorico(Number(item.qtd_coletada ?? 0));
-              conferir.mutate({ itemId: item.id, ok: false });
-            }}
-          >
-            <X className="size-5" aria-hidden="true" />
-            Errou
-          </Button>
-          <Button
-            size="lg"
-            className="h-14 flex-1 bg-success text-white hover:bg-success/90"
-            onClick={() => {
-              registrarHistorico(Number(item.qtd_coletada ?? 0));
-              const extra = medida && metros ? Number(metros) : undefined;
-              conferir.mutate(
-                { itemId: item.id, ok: true, qtdColetada: extra },
-                { onSuccess: () => { setMetros(''); setJustificativa(''); avancar(); } },
-              );
-            }}
-          >
-            <Check className="size-5" aria-hidden="true" />
-            Conferiu
-          </Button>
+        <div className="border-l border-current/15 px-3 py-3 text-right sm:px-4">
+          <p className="text-xs font-semibold">Coletado</p>
+          <p className="whitespace-nowrap font-mono text-lg leading-7 tabular-nums"><strong>{formatarQuantidade(coletada)}</strong><span className="text-xs"> / {formatarQuantidade(confirmada)} {unidade}</span></p>
         </div>
       </div>
-    </div>
+      <div className="flex min-w-0 gap-3 px-3 py-3 sm:gap-4 sm:p-4">
+        <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted sm:size-20">
+          {item.imagem_url && !imagemFalhou ? <img src={item.imagem_url} alt="" onError={() => setImagemFalhou(true)} className="size-full object-contain" /> : <Package className="size-6 text-muted-foreground" aria-hidden="true" />}
+        </div>
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-muted-foreground">Item {indice} {item.modo_separacao === 'kit' ? '· Kit' : item.modo_separacao === 'medida' ? '· Por medida' : ''}</p>
+          <h2 className="mt-0.5 text-base font-semibold leading-snug break-words sm:text-lg">{exibicaoItem(item)}</h2>
+          {item.sku && <p className="mt-1 break-all font-mono text-xs text-muted-foreground">SKU {item.sku}</p>}
+          {(item.inventory_id || item.ean || item.mlb_id) && (
+            <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
+              {item.inventory_id ? `Etiqueta ${item.inventory_id}` : item.ean ? `EAN ${item.ean}` : item.mlb_id}
+            </p>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }

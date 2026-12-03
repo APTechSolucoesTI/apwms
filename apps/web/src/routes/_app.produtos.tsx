@@ -39,6 +39,7 @@ type Produto = {
   sku?: string | null;
   gtin?: string | null;
   situacao: string;
+  excluido_bling_em?: string | null;
   formato: string;
   modo_separacao: string;
   localizacao_wms: string | null;
@@ -661,7 +662,7 @@ function ProdutosPage() {
                         {visivel('situacao') && (
                           <td className="py-2">
                             <Badge variant={p.situacao === 'A' ? 'success' : 'neutral'}>
-                              {p.situacao === 'A' ? 'Ativo' : 'Inativo'}
+                              {p.excluido_bling_em ? 'Excluído no Bling' : p.situacao === 'A' ? 'Ativo' : 'Inativo'}
                             </Badge>
                           </td>
                         )}

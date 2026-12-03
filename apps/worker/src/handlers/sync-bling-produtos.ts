@@ -11,42 +11,61 @@ type EstruturaBling = {
 
 export type BlingProduto = {
   id: number;
+  idProdutoPai?: number;
   nome: string;
-  codigo?: string;
-  preco?: number;
-  precoCusto?: number;
+  codigo?: string | null;
+  preco?: number | null;
+  precoCusto?: number | null;
   tipo: string;
   situacao: string;
   formato: string;
-  descricaoCurta?: string;
-  descricaoComplementar?: string;
+  descricaoCurta?: string | null;
+  descricaoComplementar?: string | null;
   imagemURL?: string;
   unidade?: string;
   gtin?: string;
   categoria?: { id: number };
-  fornecedor?: { precoCusto?: number };
+  fornecedor?: { precoCusto?: number | null } | null;
   tributacao?: { ncm?: string };
-  estoque?: { minimo?: number; maximo?: number; localizacao?: string };
+  estoque?: { minimo?: number; maximo?: number; localizacao?: string | null };
   midia?: {
     imagens?: {
       externas?: { link: string }[];
-      internas?: { link: string; linkMiniatura?: string; ordem?: number }[];
+      internas?: { link: string; linkMiniatura?: string; ordem?: number; anexo?: { id: number } }[];
     };
   };
   estrutura?: EstruturaBling;
+  variacoes?: BlingProduto[];
+  variacao?: {
+    nome?: string;
+    ordem?: number;
+    produtoPai?: { id?: number; cloneInfo?: boolean };
+  };
 };
 
 type SelecaoProdutosBling = {
   produtoBlingId?: number;
   dataAlteracaoInicial?: string;
   dataAlteracaoFinal?: string;
+  paginaIncremental?: {
+    numero: number;
+    limite: number;
+    verificadoDepoisDe: Date;
+    proxima: (pagina: number | null) => void;
+  };
   cargaDesde?: Date;
   enfileirarFotos?: (produtoId: string) => Promise<unknown>;
 };
 
 type BlingCatalogo = Pick<BlingClient, 'data'>;
 type ContadoresCatalogo = { produtos: number; kits: number; componentes: number };
-type Imagem = { url: string; miniatura: string | null; ordem: number; tipo: 'interna' | 'externa' };
+type Imagem = {
+  url: string;
+  miniatura: string | null;
+  ordem: number;
+  tipo: 'interna' | 'externa';
+  anexoId: number | null;
+};
 
 const PAGINA_PRODUTOS = 100;
 
@@ -61,6 +80,10 @@ function urlImagem(link?: string): string | undefined {
   }
 }
 
+function idBlingValido(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 function imagensDoProduto(produto: BlingProduto): Imagem[] {
   const imagens = produto.midia?.imagens;
   const internas = [...(imagens?.internas ?? [])].sort(
@@ -71,16 +94,25 @@ function imagensDoProduto(produto: BlingProduto): Imagem[] {
   for (const foto of internas) {
     const url = urlImagem(foto.link);
     if (url && !porUrl.has(url)) {
-      porUrl.set(url, { url, miniatura: urlImagem(foto.linkMiniatura) ?? null, tipo: 'interna' });
+      const anexoId = foto.anexo?.id;
+      porUrl.set(url, {
+        url,
+        miniatura: urlImagem(foto.linkMiniatura) ?? null,
+        tipo: 'interna',
+        anexoId: idBlingValido(anexoId) ? anexoId : null,
+      });
     }
   }
   for (const foto of imagens?.externas ?? []) {
     const url = urlImagem(foto.link);
-    if (url && !porUrl.has(url)) porUrl.set(url, { url, miniatura: null, tipo: 'externa' });
+    if (url && !porUrl.has(url))
+      porUrl.set(url, { url, miniatura: null, tipo: 'externa', anexoId: null });
   }
 
   const capa = urlImagem(produto.imagemURL);
-  if (capa && !porUrl.has(capa)) porUrl.set(capa, { url: capa, miniatura: null, tipo: 'interna' });
+  if (capa && !porUrl.has(capa)) {
+    porUrl.set(capa, { url: capa, miniatura: null, tipo: 'interna', anexoId: null });
+  }
   const ordenadas = [...porUrl.values()];
   const indiceCapa = ordenadas.findIndex((imagem) => imagem.url === capa);
   if (indiceCapa > 0) ordenadas.unshift(...ordenadas.splice(indiceCapa, 1));
@@ -94,9 +126,26 @@ async function gravarGaleria(
   produtoId: string,
   imagens: Imagem[],
   galeriaCompleta: boolean,
-): Promise<void> {
+): Promise<{ capa: string | null; pendente: boolean }> {
+  const galeria = trx
+    .selectFrom('produto_imagens')
+    .where('empresa_id', '=', empresaId)
+    .where('produto_id', '=', produtoId)
+    .where('integracao_id', '=', integracaoId);
+  const anexos = imagens.flatMap(({ anexoId }) => (anexoId === null ? [] : [anexoId]));
+  const arquivos = anexos.length
+    ? await galeria
+        .select(['anexo_bling_id', 'url_armazenada'])
+        .where('anexo_bling_id', 'in', anexos)
+        .where('url_armazenada', 'is not', null)
+        .execute()
+    : [];
+  const porAnexo = new Map(
+    arquivos.map((arquivo) => [arquivo.anexo_bling_id, arquivo.url_armazenada]),
+  );
+  let gravadas: { url: string; url_armazenada: string | null; principal: boolean }[] = [];
   if (imagens.length > 0) {
-    await trx
+    gravadas = await trx
       .insertInto('produto_imagens')
       .values(
         imagens.map((imagem) => ({
@@ -104,6 +153,8 @@ async function gravarGaleria(
           produto_id: produtoId,
           integracao_id: integracaoId,
           url: imagem.url,
+          anexo_bling_id: imagem.anexoId,
+          url_armazenada: porAnexo.get(imagem.anexoId) ?? null,
           url_miniatura: imagem.miniatura,
           ordem: imagem.ordem,
           tipo: imagem.tipo,
@@ -112,19 +163,31 @@ async function gravarGaleria(
       )
       .onConflict((oc) =>
         oc.columns(['produto_id', 'url']).doUpdateSet((eb) => ({
+          integracao_id: eb.ref('excluded.integracao_id'),
+          anexo_bling_id: sql<
+            number | null
+          >`coalesce(${eb.ref('excluded.anexo_bling_id')}, ${eb.ref('produto_imagens.anexo_bling_id')})`,
+          url_armazenada: sql<string | null>`case
+            when ${eb.ref('excluded.anexo_bling_id')} is not null
+              and ${eb.ref('produto_imagens.anexo_bling_id')} is not null
+              and ${eb.ref('excluded.anexo_bling_id')} <> ${eb.ref('produto_imagens.anexo_bling_id')}
+            then ${eb.ref('excluded.url_armazenada')}
+            else coalesce(${eb.ref('produto_imagens.url_armazenada')}, ${eb.ref('excluded.url_armazenada')})
+            end`,
           url_miniatura: galeriaCompleta
             ? eb.ref('excluded.url_miniatura')
             : eb.ref('produto_imagens.url_miniatura'),
           ordem: eb.ref('excluded.ordem'),
-          tipo: eb.ref('excluded.tipo'),
+          tipo: galeriaCompleta ? eb.ref('excluded.tipo') : eb.ref('produto_imagens.tipo'),
           principal: eb.ref('excluded.principal'),
         })),
       )
+      .returning(['url', 'url_armazenada', 'principal'])
       .execute();
   }
 
+  const capa = gravadas.find((imagem) => imagem.principal);
   if (!galeriaCompleta) {
-    const capa = imagens[0];
     if (capa) {
       await trx
         .updateTable('produto_imagens')
@@ -136,21 +199,24 @@ async function gravarGaleria(
         .where('principal', '=', true)
         .execute();
     }
-    return;
+  } else {
+    let antigas = trx
+      .deleteFrom('produto_imagens')
+      .where('empresa_id', '=', empresaId)
+      .where('produto_id', '=', produtoId)
+      .where('integracao_id', '=', integracaoId);
+    if (imagens.length)
+      antigas = antigas.where(
+        'url',
+        'not in',
+        imagens.map(({ url }) => url),
+      );
+    await antigas.execute();
   }
-
-  let antigas = trx
-    .deleteFrom('produto_imagens')
-    .where('empresa_id', '=', empresaId)
-    .where('produto_id', '=', produtoId)
-    .where('integracao_id', '=', integracaoId);
-  if (imagens.length)
-    antigas = antigas.where(
-      'url',
-      'not in',
-      imagens.map(({ url }) => url),
-    );
-  await antigas.execute();
+  return {
+    capa: capa?.url_armazenada ?? capa?.url ?? null,
+    pendente: gravadas.some((imagem) => imagem.url_armazenada === null),
+  };
 }
 
 async function gravarLocalizacaoInicial(
@@ -193,6 +259,157 @@ async function gravarLocalizacaoInicial(
     .execute();
 }
 
+async function gravarCadastro(
+  trx: Transaction<DB>,
+  empresaId: string,
+  integracaoId: string,
+  detalhe: BlingProduto,
+  resumo?: BlingProduto,
+  idPaiConfirmado?: number,
+): Promise<string | undefined> {
+  const midia = detalhe.midia?.imagens;
+  const galeriaInformada = Array.isArray(midia?.internas) || Array.isArray(midia?.externas);
+  const imagemCapa = detalhe.imagemURL ?? (galeriaInformada ? undefined : resumo?.imagemURL);
+  const imagens = imagensDoProduto({ ...detalhe, imagemURL: imagemCapa });
+  const estoque = detalhe.estoque;
+  const preco = detalhe.preco === undefined ? resumo?.preco : detalhe.preco;
+  const custoPadrao = detalhe.fornecedor === null ? null : detalhe.fornecedor?.precoCusto;
+  const precoCusto =
+    custoPadrao === undefined ? (detalhe.precoCusto ?? resumo?.precoCusto) : custoPadrao;
+  const codigo = detalhe.codigo === undefined ? resumo?.codigo : detalhe.codigo;
+  const descricaoCurta =
+    detalhe.descricaoCurta === undefined ? resumo?.descricaoCurta : detalhe.descricaoCurta;
+  const localizacao = estoque?.localizacao?.trim() || null;
+  const variacao = detalhe.variacao;
+  const idPai =
+    idPaiConfirmado ?? variacao?.produtoPai?.id ?? detalhe.idProdutoPai ?? resumo?.idProdutoPai;
+  const semPai = detalhe.formato === 'V' || idPai === 0;
+  const temPai = !semPai && idBlingValido(idPai) && idPai !== detalhe.id;
+  const excluido = detalhe.situacao === 'E';
+  const snapshot =
+    localizacao && !excluido
+      ? await trx
+          .selectFrom('produtos')
+          .select(['localizacao_bling', 'sincronizado_catalogo_em'])
+          .where('empresa_id', '=', empresaId)
+          .where('integracao_id', '=', integracaoId)
+          .where('id_bling', '=', detalhe.id)
+          .forUpdate()
+          .executeTakeFirst()
+      : undefined;
+  const produto = await trx
+    .insertInto('produtos')
+    .values({
+      empresa_id: empresaId,
+      integracao_id: integracaoId,
+      id_bling: detalhe.id,
+      codigo: codigo?.trim() || `BLING-${detalhe.id}`,
+      nome: detalhe.nome,
+      tipo: detalhe.tipo,
+      situacao: excluido ? 'I' : detalhe.situacao,
+      excluido_bling_em: excluido ? sql<Date>`clock_timestamp()` : null,
+      formato: detalhe.formato,
+      id_bling_produto_pai: temPai ? idPai : null,
+      nome_variacao_bling: temPai ? variacao?.nome : null,
+      ordem_variacao_bling: temPai ? variacao?.ordem : null,
+      herda_dados_pai_bling: temPai ? variacao?.produtoPai?.cloneInfo : null,
+      unidade: detalhe.unidade?.trim() || null,
+      gtin: detalhe.gtin?.trim() || null,
+      preco,
+      preco_custo: precoCusto,
+      ncm: detalhe.tributacao?.ncm ?? null,
+      categoria_id: detalhe.categoria?.id ?? null,
+      descricao_curta: descricaoCurta,
+      descricao_complementar: detalhe.descricaoComplementar,
+      localizacao_bling: localizacao,
+      modo_separacao:
+        detalhe.formato === 'E' && detalhe.estrutura?.tipoEstoque === 'V' ? 'kit' : 'unidade',
+      estoque_minimo: estoque?.minimo ?? 0,
+      estoque_maximo: estoque?.maximo ?? 0,
+      sincronizado_catalogo_em:
+        idPaiConfirmado === undefined ? sql<Date>`clock_timestamp()` : undefined,
+      atualizado_em: new Date(),
+    })
+    .onConflict((oc) =>
+      oc.columns(['empresa_id', 'integracao_id', 'id_bling']).doUpdateSet((eb) => ({
+        codigo: codigo === undefined ? undefined : eb.ref('excluded.codigo'),
+        nome: eb.ref('excluded.nome'),
+        tipo: eb.ref('excluded.tipo'),
+        situacao: eb.ref('excluded.situacao'),
+        excluido_bling_em: excluido
+          ? sql<Date>`coalesce(${eb.ref('produtos.excluido_bling_em')}, ${eb.ref('excluded.excluido_bling_em')})`
+          : eb.ref('excluded.excluido_bling_em'),
+        formato: eb.ref('excluded.formato'),
+        id_bling_produto_pai:
+          temPai || semPai ? eb.ref('excluded.id_bling_produto_pai') : undefined,
+        nome_variacao_bling:
+          semPai || variacao?.nome !== undefined
+            ? eb.ref('excluded.nome_variacao_bling')
+            : undefined,
+        ordem_variacao_bling:
+          semPai || variacao?.ordem !== undefined
+            ? eb.ref('excluded.ordem_variacao_bling')
+            : undefined,
+        herda_dados_pai_bling:
+          semPai || variacao?.produtoPai?.cloneInfo !== undefined
+            ? eb.ref('excluded.herda_dados_pai_bling')
+            : undefined,
+        unidade: detalhe.unidade === undefined ? undefined : eb.ref('excluded.unidade'),
+        gtin: detalhe.gtin === undefined ? undefined : eb.ref('excluded.gtin'),
+        preco: preco === undefined ? undefined : eb.ref('excluded.preco'),
+        preco_custo: precoCusto === undefined ? undefined : eb.ref('excluded.preco_custo'),
+        ncm: detalhe.tributacao === undefined ? undefined : eb.ref('excluded.ncm'),
+        categoria_id: detalhe.categoria === undefined ? undefined : eb.ref('excluded.categoria_id'),
+        descricao_curta:
+          descricaoCurta === undefined ? undefined : eb.ref('excluded.descricao_curta'),
+        descricao_complementar:
+          detalhe.descricaoComplementar === undefined
+            ? undefined
+            : eb.ref('excluded.descricao_complementar'),
+        localizacao_bling:
+          estoque?.localizacao === undefined ? undefined : eb.ref('excluded.localizacao_bling'),
+        estoque_minimo:
+          estoque?.minimo == null
+            ? eb.ref('produtos.estoque_minimo')
+            : eb.ref('excluded.estoque_minimo'),
+        estoque_maximo:
+          estoque?.maximo == null
+            ? eb.ref('produtos.estoque_maximo')
+            : eb.ref('excluded.estoque_maximo'),
+        atualizado_em: eb.ref('excluded.atualizado_em'),
+        sincronizado_catalogo_em:
+          idPaiConfirmado === undefined ? eb.ref('excluded.sincronizado_catalogo_em') : undefined,
+      })),
+    )
+    .returning(['id', 'localizacao_wms'])
+    .executeTakeFirstOrThrow();
+
+  if (
+    !excluido &&
+    localizacao &&
+    !snapshot?.localizacao_bling &&
+    !snapshot?.sincronizado_catalogo_em
+  ) {
+    await gravarLocalizacaoInicial(trx, empresaId, integracaoId, produto, localizacao);
+  }
+  if (galeriaInformada || imagens.length) {
+    const { capa, pendente } = await gravarGaleria(
+      trx,
+      empresaId,
+      integracaoId,
+      produto.id,
+      imagens,
+      galeriaInformada,
+    );
+    await trx
+      .updateTable('produtos')
+      .set({ imagem_url: capa })
+      .where('id', '=', produto.id)
+      .execute();
+    if (pendente) return produto.id;
+  }
+}
+
 async function gravarProduto(
   ctx: Pick<WorkerContext, 'db'>,
   empresaId: string,
@@ -201,94 +418,51 @@ async function gravarProduto(
   resumo?: BlingProduto,
   enfileirarFotos?: SelecaoProdutosBling['enfileirarFotos'],
 ): Promise<void> {
-  const imagemCapa = detalhe.imagemURL ?? resumo?.imagemURL;
-  const imagens = imagensDoProduto({ ...detalhe, imagemURL: imagemCapa });
-  const midia = detalhe.midia?.imagens;
-  const galeriaInformada = Array.isArray(midia?.internas) || Array.isArray(midia?.externas);
-  const estoque = detalhe.estoque;
-  const precoCusto = detalhe.fornecedor?.precoCusto ?? detalhe.precoCusto ?? resumo?.precoCusto;
-  const localizacao = estoque?.localizacao?.trim();
-
-  const produtoId = await ctx.db.transaction().execute(async (trx) => {
-    const principal = imagens[0]?.url ?? null;
-    const produto = await trx
-      .insertInto('produtos')
-      .values({
-        empresa_id: empresaId,
-        integracao_id: integracaoId,
-        id_bling: detalhe.id,
-        codigo: detalhe.codigo?.trim() || `BLING-${detalhe.id}`,
-        nome: detalhe.nome,
-        tipo: detalhe.tipo,
-        situacao: detalhe.situacao,
-        formato: detalhe.formato,
-        unidade: detalhe.unidade?.trim() || null,
-        gtin: detalhe.gtin?.trim() || null,
-        preco: detalhe.preco ?? resumo?.preco ?? null,
-        preco_custo: precoCusto ?? null,
-        ncm: detalhe.tributacao?.ncm ?? null,
-        categoria_id: detalhe.categoria?.id ?? null,
-        imagem_url: principal,
-        descricao_curta: detalhe.descricaoCurta ?? null,
-        descricao_complementar: detalhe.descricaoComplementar ?? null,
-        estoque_minimo: estoque?.minimo ?? 0,
-        estoque_maximo: estoque?.maximo ?? 0,
-        sincronizado_catalogo_em: sql<Date>`clock_timestamp()`,
-        atualizado_em: new Date(),
-      })
-      .onConflict((oc) =>
-        oc.columns(['empresa_id', 'integracao_id', 'id_bling']).doUpdateSet((eb) => ({
-          codigo: eb.ref('excluded.codigo'),
-          nome: eb.ref('excluded.nome'),
-          tipo: eb.ref('excluded.tipo'),
-          situacao: eb.ref('excluded.situacao'),
-          formato: eb.ref('excluded.formato'),
-          unidade: eb.ref('excluded.unidade'),
-          gtin: eb.ref('excluded.gtin'),
-          preco: eb.ref('excluded.preco'),
-          preco_custo: sql<
-            number | null
-          >`coalesce(${eb.ref('excluded.preco_custo')}, ${eb.ref('produtos.preco_custo')})`,
-          ncm: eb.ref('excluded.ncm'),
-          categoria_id: eb.ref('excluded.categoria_id'),
-          imagem_url:
-            galeriaInformada && !principal
-              ? eb.ref('excluded.imagem_url')
-              : principal
-                ? sql<string | null>`case when ${eb.ref('produtos.imagem_url')} like '/api/storage/produtos/%'
-                    then ${eb.ref('produtos.imagem_url')} else ${eb.ref('excluded.imagem_url')} end`
-                : eb.ref('produtos.imagem_url'),
-          descricao_curta: eb.ref('excluded.descricao_curta'),
-          descricao_complementar: eb.ref('excluded.descricao_complementar'),
-          estoque_minimo:
-            estoque?.minimo == null
-              ? eb.ref('produtos.estoque_minimo')
-              : eb.ref('excluded.estoque_minimo'),
-          estoque_maximo:
-            estoque?.maximo == null
-              ? eb.ref('produtos.estoque_maximo')
-              : eb.ref('excluded.estoque_maximo'),
-          atualizado_em: eb.ref('excluded.atualizado_em'),
-          sincronizado_catalogo_em: eb.ref('excluded.sincronizado_catalogo_em'),
-        })),
-      )
-      .returning(['id', 'localizacao_bling', 'localizacao_wms'])
-      .executeTakeFirstOrThrow();
-
-    if (galeriaInformada || imagens.length) {
-      await gravarGaleria(trx, empresaId, integracaoId, produto.id, imagens, galeriaInformada);
-    }
-    if (localizacao && produto.localizacao_bling === null) {
-      await trx
+  const variacoes = detalhe.variacoes;
+  if (
+    variacoes !== undefined &&
+    (!Array.isArray(variacoes) ||
+      variacoes.some(
+        (filho) =>
+          !idBlingValido(filho?.id) ||
+          filho.id === detalhe.id ||
+          !filho.nome ||
+          !filho.tipo ||
+          !filho.situacao ||
+          !['S', 'E'].includes(filho.formato),
+      ))
+  ) {
+    throw new BlingApiError(502, 'Dados incompletos nas variações do produto');
+  }
+  const fotosPendentes = await ctx.db.transaction().execute(async (trx) => {
+    const pendentes = [await gravarCadastro(trx, empresaId, integracaoId, detalhe, resumo)];
+    if (variacoes) {
+      const filhos = [...variacoes].sort((a, b) => a.id - b.id);
+      const idsFilhos = filhos.map(({ id }) => id);
+      let removidas = trx
         .updateTable('produtos')
-        .set({ localizacao_bling: localizacao })
-        .where('id', '=', produto.id)
-        .execute();
-      await gravarLocalizacaoInicial(trx, empresaId, integracaoId, produto, localizacao);
+        .set({
+          id_bling_produto_pai: null,
+          nome_variacao_bling: null,
+          ordem_variacao_bling: null,
+          herda_dados_pai_bling: null,
+        })
+        .where('empresa_id', '=', empresaId)
+        .where('integracao_id', '=', integracaoId)
+        .where('id_bling_produto_pai', '=', detalhe.id);
+      if (idsFilhos.length) removidas = removidas.where('id_bling', 'not in', idsFilhos);
+      await removidas.execute();
+      for (const filho of filhos) {
+        pendentes.push(
+          await gravarCadastro(trx, empresaId, integracaoId, filho, undefined, detalhe.id),
+        );
+      }
     }
-    return produto.id;
+    return pendentes;
   });
-  if (imagens.length) await enfileirarFotos?.(produtoId);
+  for (const id of fotosPendentes) {
+    if (id) await enfileirarFotos?.(id);
+  }
 }
 
 async function obterDetalhe(client: BlingCatalogo, id: number): Promise<BlingProduto> {
@@ -332,11 +506,14 @@ export async function syncProdutos(
 
   const produtos: BlingProduto[] = [];
   const idsVisitados = new Set<number>();
-  for (let pagina = 1; ; pagina += 1) {
+  const incremental = selecao.paginaIncremental;
+  const limite = incremental?.limite ?? PAGINA_PRODUTOS;
+  const marco = selecao.cargaDesde ?? incremental?.verificadoDepoisDe;
+  for (let pagina = incremental?.numero ?? 1; ; pagina += 1) {
     const resumos = await client.data<BlingProduto[]>('/produtos', {
       query: {
         pagina,
-        limite: PAGINA_PRODUTOS,
+        limite,
         criterio: 5,
         dataAlteracaoInicial: selecao.dataAlteracaoInicial,
         dataAlteracaoFinal: selecao.dataAlteracaoFinal,
@@ -345,13 +522,16 @@ export async function syncProdutos(
     if (!Array.isArray(resumos) || resumos.some(({ id }) => !Number.isSafeInteger(id) || id <= 0)) {
       throw new BlingApiError(502, 'Resposta inválida na lista de produtos');
     }
+    if (incremental && resumos.length > limite) {
+      throw new BlingApiError(502, 'A lista de produtos excedeu o limite da reconciliação');
+    }
     const visitadosAntesDaPagina = idsVisitados.size;
-    const concluidos = selecao.cargaDesde && resumos.length
+    const concluidos = marco && resumos.length
       ? await ctx.db.selectFrom('produtos')
-        .select(['id', 'id_bling', 'nome', 'tipo', 'situacao', 'formato'])
+        .select(['id', 'id_bling', 'nome', 'tipo', 'situacao', 'formato', 'excluido_bling_em'])
         .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
         .where('id_bling', 'in', resumos.map(({ id }) => id))
-        .where('sincronizado_catalogo_em', '>=', selecao.cargaDesde).execute()
+        .where('sincronizado_catalogo_em', '>=', marco).execute()
       : [];
     const porId = new Map(concluidos.map((produto) => [Number(produto.id_bling), produto]));
     for (const resumo of resumos) {
@@ -360,7 +540,28 @@ export async function syncProdutos(
       const persistido = porId.get(resumo.id);
       if (persistido) {
         await selecao.enfileirarFotos?.(persistido.id);
-        produtos.push({ ...persistido, id: resumo.id });
+        const filhos = persistido.formato === 'V' ? await ctx.db
+          .selectFrom('produtos')
+          .select(['id', 'id_bling', 'nome', 'tipo', 'situacao', 'formato'])
+          .select((eb) => eb.exists(
+            eb.selectFrom('produto_imagens').select('produto_imagens.id')
+              .whereRef('produto_imagens.produto_id', '=', 'produtos.id')
+              .whereRef('produto_imagens.empresa_id', '=', 'produtos.empresa_id')
+              .whereRef('produto_imagens.integracao_id', '=', 'produtos.integracao_id')
+              .where('produto_imagens.url_armazenada', 'is', null),
+          ).as('foto_pendente'))
+          .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
+          .where('id_bling_produto_pai', '=', resumo.id).where('excluido_bling_em', 'is', null)
+          .$narrowType<{ id_bling: NotNull }>().execute() : [];
+        for (const filho of filhos) {
+          if (filho.foto_pendente) await selecao.enfileirarFotos?.(filho.id);
+        }
+        produtos.push({
+          ...persistido,
+          id: resumo.id,
+          situacao: persistido.excluido_bling_em ? 'E' : persistido.situacao,
+          variacoes: filhos.map((filho) => ({ ...filho, id: filho.id_bling })),
+        });
         contadores.produtos += 1;
         continue;
       }
@@ -376,6 +577,10 @@ export async function syncProdutos(
           `produto ${resumo.id}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+    }
+    if (incremental) {
+      incremental.proxima(resumos.length === limite ? pagina + 1 : null);
+      return produtos;
     }
     if (resumos.length < PAGINA_PRODUTOS) return produtos;
     if (idsVisitados.size === visitadosAntesDaPagina) {
@@ -394,8 +599,10 @@ export async function syncEstruturas(
   integracaoId: string,
   cargaDesde?: Date,
 ): Promise<void> {
-  const kits = produtos.filter(({ formato }) => formato === 'E');
-  for (const kit of kits) {
+  const variacoes = produtos.flatMap((produto) => produto.variacoes ?? []);
+  const itens = new Map([...variacoes, ...produtos].map((produto) => [produto.id, produto]));
+  for (const kit of itens.values()) {
+    if (kit.formato !== 'E' || kit.situacao === 'E') continue;
     if (cargaDesde) {
       const concluida = await ctx.db.selectFrom('produtos').select('id')
         .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
@@ -473,14 +680,6 @@ export async function syncEstruturas(
             })),
           )
           .execute();
-        if (estrutura.tipoEstoque === 'V') {
-          await trx
-            .updateTable('produtos')
-            .set({ modo_separacao: 'kit', atualizado_em: new Date() })
-            .where('id', '=', pai.id)
-            .where('modo_separacao', '=', 'unidade')
-            .execute();
-        }
       }
       await trx.updateTable('produtos').set({ sincronizado_estrutura_em: sql<Date>`clock_timestamp()` })
         .where('id', '=', pai.id).execute();

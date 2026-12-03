@@ -155,6 +155,23 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     expect(Number(resposta.json().item.qtd_coletada)).toBe(2);
   });
 
+  it('registra a observação com a quantidade e a remessa na mesma conferência', async () => {
+    const resposta = await app.inject({
+      method: 'POST',
+      url: itemUrl + '/conferir',
+      payload: { ok: true, qtd_coletada: 1, observacao: '  Bobina medida e identificada.  ' },
+    });
+    expect(resposta.statusCode).toBe(200);
+    const registro = await db.selectFrom('auditoria')
+      .select(['empresa_id', 'acao', 'entidade_id', 'metadados'])
+      .where('entidade_id', '=', itemId).executeTakeFirstOrThrow();
+    expect(registro).toMatchObject({
+      empresa_id: empresaId,
+      acao: 'separacao.item.observacao',
+      metadados: { remessa_id: remessaId, observacao: 'Bobina medida e identificada.', qtd_coletada: 1 },
+    });
+  });
+
   it('recusa alterar a coleta após concluir a remessa', async () => {
     await db.updateTable('remessas_full').set({ status_wms: 'concluido' }).execute();
     const response = await app.inject({ method: 'POST', url: itemUrl + '/conferir', payload: { ok: true } });

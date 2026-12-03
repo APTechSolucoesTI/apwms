@@ -1,5 +1,6 @@
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { CheckCircle2, Clock, Hourglass, Inbox, UserCheck, AlarmClock, CircleAlert } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 const statusStyles: Record<string, { variant: BadgeVariant; label: string; icon: typeof Clock }> = {
   rascunho: { variant: 'neutral', label: 'Rascunho', icon: Clock },
@@ -16,11 +17,11 @@ const statusStyles: Record<string, { variant: BadgeVariant; label: string; icon:
 
 const padrao = statusStyles.pendente!;
 
-export function StatusBadge({ status }: { status?: string }) {
+export function StatusBadge({ status, className }: { status?: string; className?: string }) {
   const style = (status && statusStyles[status]) || padrao;
   const Icon = style.icon;
   return (
-    <Badge variant={style.variant} className="gap-1.5">
+    <Badge variant={style.variant} className={cn('gap-1.5', className)}>
       <Icon className="size-3.5" aria-hidden="true" />
       {style.label}
     </Badge>

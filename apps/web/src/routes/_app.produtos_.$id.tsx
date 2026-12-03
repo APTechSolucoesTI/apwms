@@ -33,6 +33,7 @@ export const Route = createFileRoute('/_app/produtos_/$id')({
 });
 
 type Aba = 'geral' | 'estoque' | 'anuncios' | 'integracao';
+type ProdutoRelacionado = { id: string; codigo: string; nome: string; nome_variacao_bling: string | null };
 
 const ABAS: { chave: Aba; titulo: string; icone: typeof Package }[] = [
   { chave: 'geral', titulo: 'Geral', icone: Package },
@@ -54,6 +55,8 @@ function ProdutoDetalhePage() {
     queryKey: ['produto', id],
     queryFn: async () => api<any>(`/api/produtos/${id}`),
   });
+  const variacoes: ProdutoRelacionado[] = produto?.variacoes ?? [];
+  const produtoPai: ProdutoRelacionado | null = produto?.produto_pai ?? null;
 
   const { data: estrutura } = useQuery({
     queryKey: ['produto-estrutura', id],
@@ -171,8 +174,8 @@ function ProdutoDetalhePage() {
             <h1 className="text-xl font-semibold leading-tight">{produto.nome.trim()}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <span className="font-mono text-sm text-muted-foreground">{produto.codigo}</span>
-              <Badge variant={produto.situacao === 'A' ? 'success' : 'danger'}>
-                {produto.situacao === 'A' ? 'Ativo' : 'Inativo'}
+              <Badge variant={produto.situacao === 'A' ? 'success' : 'neutral'}>
+                {produto.excluido_bling_em ? 'Excluído no Bling' : produto.situacao === 'A' ? 'Ativo' : 'Inativo'}
               </Badge>
               <Badge variant="outline">
                 {produto.formato === 'E' ? 'Kit' : produto.formato === 'V' ? 'Variação' : 'Simples'}
@@ -329,7 +332,7 @@ function ProdutoDetalhePage() {
                   <div>
                     <dt className="text-xs text-muted-foreground">Preço</dt>
                     <dd>
-                      {Number(produto.preco ?? 0).toLocaleString('pt-BR', {
+                      {produto.preco == null ? '—' : Number(produto.preco).toLocaleString('pt-BR', {
                         style: 'currency',
                         currency: 'BRL',
                       })}
@@ -348,6 +351,34 @@ function ProdutoDetalhePage() {
                 </dl>
               </CardContent>
             </Card>
+
+            {(produtoPai || variacoes.length > 0) && (
+              <Card>
+                <CardHeader><CardTitle>Variações do Bling</CardTitle></CardHeader>
+                <CardContent className="space-y-2">
+                  {produtoPai && (
+                    <p className="text-sm">
+                      <span className="text-muted-foreground">Produto pai </span>
+                      <Link to="/produtos/$id" params={{ id: produtoPai.id }} className="font-medium text-primary underline-offset-4 hover:underline">
+                        {produtoPai.nome}
+                      </Link>
+                    </p>
+                  )}
+                  {variacoes.length > 0 && (
+                    <ul className="divide-y rounded-md border">
+                      {variacoes.map((variacao) => (
+                        <li key={variacao.id}>
+                          <Link to="/produtos/$id" params={{ id: variacao.id }} className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm hover:bg-muted">
+                            <span className="min-w-0 break-words font-medium">{variacao.nome_variacao_bling || variacao.nome}</span>
+                            <span className="font-mono text-xs text-muted-foreground">{variacao.codigo}</span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
             {produto.formato === 'E' && (
               <Card>

@@ -6,7 +6,7 @@ import type { Resources } from './resources.js';
 const conferirItemSchema = z.object({
   ok: z.boolean(),
   qtd_coletada: z.coerce.number().nonnegative().optional(),
-  observacao: z.string().optional(),
+  observacao: z.string().trim().max(500).optional(),
 });
 
 const voltarItemSchema = z.object({
@@ -107,7 +107,7 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
     const filhos = filhosIds.length
       ? await r.db
           .selectFrom('produtos')
-          .select(['id', 'codigo', 'nome'])
+          .select(['id', 'codigo', 'nome', 'gtin'])
           .where('id', 'in', filhosIds)
           .where('empresa_id', '=', c.empresaId)
           .execute()
@@ -121,11 +121,13 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
           id: c.componente_id,
           sku: filhosPorId.get(c.componente_id)?.codigo ?? null,
           nome: filhosPorId.get(c.componente_id)?.nome ?? null,
+          gtin: filhosPorId.get(c.componente_id)?.gtin ?? null,
           quantidade: Number(c.quantidade ?? 0),
           conferido: false,
         }));
         return {
           ...item,
+          ean: item.ean || produto?.gtin || null,
           imagem_url: produto?.imagem_url ?? null,
           formato: produto?.formato ?? null,
           modo_separacao: produto?.modo_separacao ?? 'unidade',
@@ -153,6 +155,16 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
         throw new ApiError(409, 'quantidade_excedida', 'A quantidade coletada excede a da lista.');
       }
       const status = !b.ok ? 'erro' : quantidade === esperada ? 'conferido' : 'coletado';
+      if (b.observacao) {
+        await trx.insertInto('auditoria').values({
+          empresa_id: c.empresaId,
+          usuario_id: c.userId,
+          acao: 'separacao.item.observacao',
+          entidade_tipo: 'remessa_item',
+          entidade_id: id,
+          metadados: { remessa_id: item.remessa_id, observacao: b.observacao, qtd_coletada: quantidade, status_item: status },
+        }).execute();
+      }
       return trx.updateTable('remessa_itens')
         .set({ qtd_coletada: quantidade, status_item: status, atualizado_em: new Date() })
         .where('id', '=', id)

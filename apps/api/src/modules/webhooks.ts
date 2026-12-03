@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { requireEmpresa, requireAdmin, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
-import { webhookEnvelopeSchema } from '@wms/shared';
-import { decryptSecret } from '@wms/db';
+import { blingCatalogWebhookEventSchema, webhookEnvelopeSchema } from '@wms/shared';
+import { decryptSecret, sql } from '@wms/db';
 
 const envelopeSchema = z.object({
   provedor: z.enum(['bling', 'ml']),
@@ -114,12 +114,18 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
       throw new ApiError(401, 'invalid_signature', 'Assinatura ou conta do webhook Bling inválida.');
     }
     const integracao = autorizados[0]!;
-    if (integracao.eventos.length && !integracao.eventos.includes(envelope.event)) {
+    if (!blingCatalogWebhookEventSchema.safeParse(envelope.event).success) {
+      return reply.code(202).send({ ok: true, ignorado: true });
+    }
+    const estoqueVirtualHabilitado = envelope.event === 'virtual_stock.updated'
+      && integracao.eventos.some((evento) => /^stock\.(created|updated|deleted)$/.test(evento));
+    if (integracao.eventos.length && !integracao.eventos.includes(envelope.event) && !estoqueVirtualHabilitado) {
       return reply.code(202).send({ ok: true, ignorado: true });
     }
 
     const inserted = await r.db.insertInto('webhook_events').values({
       empresa_id: integracao.empresa_id,
+      integracao_id: integracao.id,
       provedor,
       event_id: envelope.eventId,
       event: envelope.event,
@@ -128,33 +134,28 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
     }).onConflict((oc) => oc.columns(['provedor', 'event_id']).doNothing())
       .returning('id').executeTakeFirst();
 
-    if (!inserted) {
-      const existente = await r.db.selectFrom('webhook_events').select('processado_em')
-        .where('provedor', '=', 'bling')
-        .where('empresa_id', '=', integracao.empresa_id)
-        .where('event_id', '=', envelope.eventId)
-        .executeTakeFirst();
-      if (!existente || existente.processado_em) {
-        return reply.code(202).send({ ok: true, duplicado: true });
-      }
-    }
+    const receipt = inserted ?? await r.db.updateTable('webhook_events')
+      .set({
+        integracao_id: integracao.id,
+        tentativas: sql<number>`case when integracao_id is null then 0 else tentativas end`,
+      })
+      .where('provedor', '=', 'bling').where('event_id', '=', envelope.eventId)
+      .where('empresa_id', '=', integracao.empresa_id)
+      .where((eb) => eb.or([eb('integracao_id', 'is', null), eb('integracao_id', '=', integracao.id)]))
+      .where('processado_em', 'is', null).where('falhou_em', 'is', null)
+      .returning('id').executeTakeFirst();
 
-    // Se a fila estiver indisponível, o Bling recebe 503 e pode reenviar o evento já persistido.
-    try {
-      await r.queues['wms-webhook-bling'].add('evento', {
-        eventId: envelope.eventId,
-        event: envelope.event,
-        data: envelope.data,
-        empresaId: integracao.empresa_id,
-        integracaoId: integracao.id,
-      }, {
-        attempts: 4,
-        backoff: { type: 'exponential', delay: 3000, jitter: 0.5 },
-        jobId: envelope.eventId,
-      });
-    } catch {
-      throw new ApiError(503, 'fila_indisponivel', 'Evento registrado. A fila está temporariamente indisponível.');
-    }
+    if (!receipt) return reply.code(202).send({ ok: true, duplicado: true });
+
+    // O Postgres confirma o recebimento. A publicação acelera o processamento;
+    // a recuperação do worker também encontra recibos que ficaram sem job.
+    void r.queues['wms-webhook-bling'].add('evento', { receiptId: receipt.id }, {
+      attempts: 4,
+      backoff: { type: 'exponential', delay: 3000, jitter: 0.5 },
+      jobId: receipt.id,
+    }).catch((error: unknown) => {
+      req.log.warn({ err: error, receiptId: receipt.id }, 'Evento Bling salvo para encaminhamento posterior');
+    });
 
     return reply.code(202).send({ ok: true, received: true, duplicado: !inserted });
   });

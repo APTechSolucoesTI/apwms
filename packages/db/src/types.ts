@@ -74,6 +74,11 @@ export interface Produtos {
   /** MLBs vinculados ao produto — busca e listagem. */
   mlb_ids: WithDefault<string[]>;
   id_bling: Nullable<number>;
+  excluido_bling_em: Nullable<Date>;
+  id_bling_produto_pai: Nullable<number>;
+  nome_variacao_bling: Nullable<string>;
+  ordem_variacao_bling: Nullable<number>;
+  herda_dados_pai_bling: Nullable<boolean>;
   codigo: Required<string>;
   nome: Required<string>;
   tipo: WithDefault<string>;
@@ -284,6 +289,7 @@ export interface ProdutoImagens {
   empresa_id: Required<string>;
   produto_id: Required<string>;
   integracao_id: Nullable<string>;
+  anexo_bling_id: Nullable<number>;
   url: Required<string>;
   url_armazenada: Nullable<string>;
   url_miniatura: Nullable<string>;
@@ -316,7 +322,10 @@ export interface WebhookEvents {
   event: Required<string>;
   date: Nullable<Date>;
   payload: WithDefault<Json>;
+  integracao_id: Nullable<string>;
+  encaminhado_em: Nullable<Date>;
   processado_em: Nullable<Date>;
+  falhou_em: Nullable<Date>;
   tentativas: WithDefault<number>;
   erro: Nullable<string>;
   criado_em: Generated<Date>;

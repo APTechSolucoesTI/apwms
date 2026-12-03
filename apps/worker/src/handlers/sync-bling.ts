@@ -1,9 +1,11 @@
 import type { WorkerContext } from '../context.js';
 import { BlingRateLimiter, BlingThrottleError, blingRateScope, sql } from '@wms/db';
 import { UnrecoverableError } from 'bullmq';
-import { BlingClient, isBlingApiError, readBlingAuth } from '../integrations/bling-client.js';
+import { BlingApiError, BlingClient, isBlingApiError, readBlingAuth } from '../integrations/bling-client.js';
+import { janelaIncremental, produtosPorReconciliacao } from '../integrations/bling-incremental.js';
 import { syncEstruturas, syncProdutos, type BlingProduto } from './sync-bling-produtos.js';
 import { criarJobFotosBling } from './cache-imagens-bling.js';
+import { aplicarRecebimentoBling } from './webhook-bling.js';
 
 type BlingSaldo = {
   produto: { id: number; codigo?: string };
@@ -96,17 +98,25 @@ async function fecharLog(
     .catch(() => undefined);
 }
 
-export async function handleSyncBling(
-  ctx: WorkerContext,
-  job: { repeatJobKey?: string; data?: {
+type JobSyncBling = { repeatJobKey?: string; data?: {
     empresaId?: string;
     integracaoId?: string;
     modo?: 'completo' | 'incremental' | 'produto' | 'saldo';
     produtoBlingId?: number;
     verificarExclusao?: boolean;
-  } },
-) {
+    saldoVinculado?: boolean;
+    webhookId?: string;
+} };
+
+export async function handleSyncBling(ctx: WorkerContext, job: JobSyncBling) {
   if (!ctx.env.BLING_REQUESTS_ENABLED) throw new UnrecoverableError('As chamadas do WMS ao Bling estão pausadas.');
+  const { empresaId, integracaoId, webhookId } = job.data ?? {};
+  if (!webhookId) return sincronizarBling(ctx, job);
+  if (!empresaId || !integracaoId) throw new UnrecoverableError('Evento Bling sem conexão identificada.');
+  return aplicarRecebimentoBling(ctx, webhookId, empresaId, integracaoId, () => sincronizarBling(ctx, job));
+}
+
+async function sincronizarBling(ctx: WorkerContext, job: JobSyncBling) {
   const empresaId = job.data?.empresaId;
   if (!empresaId) throw new UnrecoverableError('Sync Bling exige empresaId.');
   const integracaoId = job.data?.integracaoId;
@@ -117,7 +127,8 @@ export async function handleSyncBling(
   if ((modo === 'produto' || modo === 'saldo') && !produtoBlingId) {
     throw new UnrecoverableError('Produto Bling ausente.');
   }
-  let atualizacaoDesde: Date | undefined;
+  let janela: ReturnType<typeof janelaIncremental>;
+  let proximaPagina: number | null = null;
   if (modo === 'incremental') {
     if (ctx.env.WORKER_SYNC_EVERY_SECONDS === 0) return { ignorado: 'reconciliacao_periodica_desativada' };
     if (!integracaoId) return { ignorado: 'conexao_ausente' };
@@ -131,12 +142,10 @@ export async function handleSyncBling(
       .orderBy('iniciado_em', 'desc')
       .executeTakeFirst();
     if (!ultimaSync) return { ignorado: 'aguardando_carga_inicial' };
-    const detalhes = ultimaSync.detalhes as { marco_catalogo?: string };
+    const detalhes = ultimaSync.detalhes as { marco_catalogo?: string; janela_incremental?: unknown };
     const marco = detalhes.marco_catalogo ? Date.parse(detalhes.marco_catalogo) : NaN;
-    atualizacaoDesde = new Date((Number.isFinite(marco) ? marco : ultimaSync.iniciado_em.getTime()) - 60_000);
-    if (agora.getTime() - atualizacaoDesde.getTime() >= 365 * 86_400_000) {
-      throw new UnrecoverableError('A última carga bem-sucedida é antiga. Solicite uma sincronização completa.');
-    }
+    janela = janelaIncremental(agora, Number.isFinite(marco) ? new Date(marco) : ultimaSync.iniciado_em, detalhes.janela_incremental);
+    if (!janela) return { ignorado: 'sem_janela_a_reconciliar' };
   }
   const tipo = modo === 'completo' ? 'tudo' : modo;
   const logId = await abrirLog(ctx, empresaId, tipo, integracaoId);
@@ -185,7 +194,10 @@ export async function handleSyncBling(
 
     if (modo === 'completo') await syncDepositos(ctx, client, empresaId, contadores, registrarErro, origemId);
     if (modo === 'saldo' && produtoBlingId) {
-      await syncSaldos(ctx, client, empresaId, [{ id: produtoBlingId }], contadores, registrarErro, origemId);
+      const ids = job.data?.webhookId
+        ? await produtosParaSaldoWebhook(ctx, client, empresaId, origemId, produtoBlingId, contadores, registrarErro, job.data.saldoVinculado)
+        : [{ id: produtoBlingId }];
+      await syncSaldos(ctx, client, empresaId, ids, contadores, registrarErro, origemId, Boolean(job.data?.webhookId));
     }
     const produtos = modo === 'saldo' ? [] : await syncProdutos(
       ctx,
@@ -196,25 +208,42 @@ export async function handleSyncBling(
       origemId,
       {
         produtoBlingId,
-        dataAlteracaoInicial: atualizacaoDesde && dataBling(atualizacaoDesde),
-        dataAlteracaoFinal: atualizacaoDesde && dataBling(agora),
+        dataAlteracaoInicial: janela && dataBling(new Date(janela.inicio)),
+        dataAlteracaoFinal: janela && dataBling(new Date(janela.fim)),
+        paginaIncremental: janela && {
+          numero: janela.pagina,
+          limite: produtosPorReconciliacao,
+          verificadoDepoisDe: new Date(janela.fim),
+          proxima: (pagina) => { proximaPagina = pagina; },
+        },
         cargaDesde,
         enfileirarFotos: (produtoId) => criarJobFotosBling(ctx, { empresaId, integracaoId: origemId, produtoId }),
       },
     ).catch(async (error: unknown) => {
-      if (modo !== 'produto' || !job.data?.verificarExclusao || !produtoBlingId
-          || !isBlingApiError(error) || error.statusCode !== 404) throw error;
-      await ctx.db.updateTable('produtos').set({ situacao: 'I', atualizado_em: new Date() })
+      if (modo !== 'produto' || !produtoBlingId || !isBlingApiError(error) || error.statusCode !== 404) throw error;
+      if (job.data?.verificarExclusao) {
+        const agora = new Date();
+        await ctx.db.updateTable('produtos').set({ situacao: 'I', excluido_bling_em: agora, atualizado_em: agora })
+          .where('empresa_id', '=', empresaId).where('integracao_id', '=', origemId)
+          .where('id_bling', '=', produtoBlingId).where('excluido_bling_em', 'is', null).execute();
+        return [];
+      }
+      const excluido = job.data?.webhookId && await ctx.db.selectFrom('produtos').select('id')
         .where('empresa_id', '=', empresaId).where('integracao_id', '=', origemId)
-        .where('id_bling', '=', produtoBlingId).execute();
-      return [];
+        .where('id_bling', '=', produtoBlingId).where('excluido_bling_em', 'is not', null).executeTakeFirst();
+      if (excluido) return [];
+      throw error;
     });
     ctx.log.info({ empresaId, integracaoId, produtos: produtos.length }, 'Sync Bling: produtos concluído');
-    await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro, origemId, cargaDesde);
+    const marcoEstrutura = cargaDesde ?? (janela ? new Date(janela.fim) : undefined);
+    await syncEstruturas(ctx, client, empresaId, produtos, contadores, registrarErro, origemId, marcoEstrutura);
     ctx.log.info({ empresaId, integracaoId, kits: contadores.kits }, 'Sync Bling: estruturas concluído');
     await syncSaldos(ctx, client, empresaId, produtos, contadores, registrarErro, origemId);
     ctx.log.info({ empresaId, integracaoId, saldos: contadores.saldos }, 'Sync Bling: saldos concluído');
     if (modo === 'completo') await syncAnuncios(ctx, client, empresaId, contadores, registrarErro, origemId);
+    if (job.data?.webhookId && contadores.erros > 0) {
+      throw new Error('A sincronização pontual do Bling ficou incompleta.');
+    }
 
     await fecharLog(ctx, logId, contadores.erros > 0 ? 'erro' : 'concluido', {
       encontrados: produtos.length,
@@ -223,7 +252,9 @@ export async function handleSyncBling(
       erro: contadores.erros > 0 ? `${contadores.erros} erro(s) durante a sincronização.` : undefined,
       detalhes: {
         integracao_id: integracaoId ?? null,
-        marco_catalogo: (cargaDesde ?? agora).toISOString(),
+        ...(job.data?.webhookId && { webhook_id: job.data.webhookId }),
+        marco_catalogo: janela?.fim ?? (cargaDesde ?? agora).toISOString(),
+        ...(janela && { janela_incremental: { inicio: janela.inicio, fim: janela.fim, proximaPagina } }),
         depositos: contadores.depositos,
         produtos: contadores.produtos,
         kits_com_composicao: contadores.kits,
@@ -252,6 +283,7 @@ export async function handleSyncBling(
       erros: contadores.erros + 1,
       erro: mensagem,
       detalhes: {
+        ...(job.data?.webhookId && { webhook_id: job.data.webhookId }),
         depositos: contadores.depositos,
         produtos: contadores.produtos,
         kits_com_composicao: contadores.kits,
@@ -266,11 +298,12 @@ export async function handleSyncBling(
       },
     });
     ctx.log.error({ empresaId, error: mensagem }, 'Sync Bling falhou');
-    if (modo === 'completo' || (error instanceof BlingThrottleError && error.kind === 'daily')) {
+    if (modo === 'completo' || (!job.data?.webhookId && error instanceof BlingThrottleError && error.kind === 'daily')) {
       throw new UnrecoverableError(mensagem);
     }
     if (isBlingApiError(error) && error.statusCode >= 400 && error.statusCode < 500
-        && error.statusCode !== 408 && error.statusCode !== 425) {
+        && error.statusCode !== 408 && error.statusCode !== 425
+        && !(job.data?.webhookId && error.statusCode === 404)) {
       throw new UnrecoverableError(mensagem);
     }
     throw error;
@@ -338,6 +371,60 @@ async function syncDepositos(
   }
 }
 
+async function produtosParaSaldoWebhook(
+  ctx: WorkerContext,
+  client: BlingClient,
+  empresaId: string,
+  integracaoId: string,
+  produtoBlingId: number,
+  contadores: Contadores,
+  registrarErro: (mensagem: string) => void,
+  saldoVinculado?: boolean,
+): Promise<Pick<BlingProduto, 'id'>[]> {
+  const cadastro = ctx.db.selectFrom('produtos')
+    .select(['id', 'formato', 'excluido_bling_em', 'sincronizado_estrutura_em'])
+    .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
+    .where('id_bling', '=', produtoBlingId);
+  let produto = await cadastro.executeTakeFirst();
+  if (produto?.excluido_bling_em) return [];
+  if (!produto || (saldoVinculado && produto.formato === 'E' && !produto.sincronizado_estrutura_em)) {
+    const atuais = await syncProdutos(ctx, client, empresaId, contadores, registrarErro, integracaoId, {
+      produtoBlingId,
+      enfileirarFotos: (produtoId) => criarJobFotosBling(ctx, { empresaId, integracaoId, produtoId }),
+    });
+    produto = await cadastro.executeTakeFirst();
+    if (produto?.excluido_bling_em) return [];
+    if (saldoVinculado) {
+      await syncEstruturas(ctx, client, empresaId, atuais, contadores, registrarErro, integracaoId);
+    }
+  }
+  if (!saldoVinculado || !produto) return [{ id: produtoBlingId }];
+
+  // O aviso complexo não lista os vínculos. Consulta os saldos do produto e dos
+  // componentes/composições já conhecidos na mesma conexão, em lotes por ID.
+  const vinculados = await sql<{ id: string }>`
+    WITH RECURSIVE componentes(id) AS (
+      SELECT ${produto.id}::uuid
+      UNION
+      SELECT p.id FROM componentes c
+      JOIN produto_composicoes pc ON pc.produto_pai_id = c.id
+      JOIN produtos p ON p.id = pc.componente_id
+      WHERE p.empresa_id = ${empresaId} AND p.integracao_id = ${integracaoId} AND p.excluido_bling_em IS NULL
+    ), composicoes(id) AS (
+      SELECT ${produto.id}::uuid
+      UNION
+      SELECT p.id FROM composicoes c
+      JOIN produto_composicoes pc ON pc.componente_id = c.id
+      JOIN produtos p ON p.id = pc.produto_pai_id
+      WHERE p.empresa_id = ${empresaId} AND p.integracao_id = ${integracaoId} AND p.excluido_bling_em IS NULL
+    )
+    SELECT id_bling AS id FROM produtos
+    WHERE id IN (SELECT id FROM componentes UNION SELECT id FROM composicoes) AND id_bling IS NOT NULL
+    ORDER BY id_bling
+  `.execute(ctx.db);
+  return vinculados.rows.map(({ id }) => ({ id: Number(id) }));
+}
+
 async function syncSaldos(
   ctx: WorkerContext,
   client: BlingClient,
@@ -346,6 +433,7 @@ async function syncSaldos(
   contadores: Contadores,
   registrarErro: (m: string) => void,
   integracaoId?: string,
+  conferirResposta = false,
 ) {
   const ids = produtos.map((p) => p.id);
   for (let i = 0; i < ids.length; i += LOTE_SALDOS) {
@@ -355,6 +443,12 @@ async function syncSaldos(
       const resposta = await client.data<BlingSaldo[]>('/estoques/saldos', {
         query: { 'idsProdutos[]': lote },
       });
+      if (conferirResposta && (!Array.isArray(resposta) || resposta.length !== lote.length
+        || new Set(resposta.map((saldo) => saldo?.produto?.id)).size !== lote.length
+        || resposta.some((saldo) => !lote.includes(saldo?.produto?.id)
+          || !Number.isFinite(saldo.saldoFisicoTotal) || !Number.isFinite(saldo.saldoVirtualTotal)))) {
+        throw new BlingApiError(502, 'O Bling não retornou todos os saldos solicitados');
+      }
       saldos = Array.isArray(resposta) ? resposta : [];
     } catch (error) {
       propagarFalhaCritica(error);

@@ -12,7 +12,7 @@ export async function queueHealthCounts(queue: Queue) {
   };
 }
 
-export function createQueues(redisUrl: string, produtorHttp = false): {
+export function createQueues(redisUrl: string, produtorHttp = false, prefix = 'wms'): {
   queues: Record<QueueName, Queue>;
   connection: Redis;
   close: () => Promise<void>;
@@ -25,7 +25,7 @@ export function createQueues(redisUrl: string, produtorHttp = false): {
       name,
       new Queue(name, {
         connection,
-        prefix: 'wms',
+        prefix,
         defaultJobOptions: { removeOnComplete: 100, removeOnFail: 500 },
       }),
     ]),

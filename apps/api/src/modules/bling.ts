@@ -1071,7 +1071,19 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .where('empresa_id', '=', c.empresaId)
       .executeTakeFirst();
     if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
-    return produto;
+    if (!produto.integracao_id || !produto.id_bling) return { ...produto, variacoes: [], produto_pai: null };
+    const relacionados = r.db.selectFrom('produtos')
+      .select(['id', 'codigo', 'nome', 'nome_variacao_bling'])
+      .where('empresa_id', '=', c.empresaId)
+      .where('integracao_id', '=', produto.integracao_id);
+    const [variacoes, pai] = await Promise.all([
+      produto.formato === 'V' ? relacionados.where('id_bling_produto_pai', '=', produto.id_bling)
+        .where('excluido_bling_em', 'is', null).orderBy('ordem_variacao_bling', 'asc')
+        .orderBy('codigo', 'asc').execute() : [],
+      produto.id_bling_produto_pai ? relacionados.where('id_bling', '=', produto.id_bling_produto_pai)
+        .executeTakeFirst() : null,
+    ]);
+    return { ...produto, variacoes, produto_pai: pai ?? null };
   });
 
   app.patch('/api/produtos/:id', async (req) => {
@@ -1087,26 +1099,28 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         codigo: z.string().trim().min(1).max(100).optional(),
         gtin: z.string().trim().max(50).nullish(),
         unidade: z.string().trim().max(20).nullish(),
-        observacao: z.string().trim().max(500).nullish(),
       })
       .parse(req.body);
-    const atualizado = await r.db
-      .updateTable('produtos')
-      .set({ ...body, atualizado_em: new Date() })
-      .where('id', '=', id)
-      .where('empresa_id', '=', c.empresaId)
-      .returningAll()
-      .executeTakeFirst();
-    if (!atualizado) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
-    await r.db.insertInto('auditoria').values({
-      empresa_id: c.empresaId,
-      usuario_id: c.userId,
-      acao: 'produto.atualizado',
-      entidade_tipo: 'produto',
-      entidade_id: id,
-      metadados: Object.keys(body),
-    }).execute();
-    return atualizado;
+    return r.db.transaction().execute(async (trx) => {
+      const produto = await bloquearProduto(trx, c.empresaId, id);
+      if (produto.integracao_id && (body.nome !== undefined || body.codigo !== undefined
+        || body.gtin !== undefined || body.unidade !== undefined)) {
+        throw new ApiError(409, 'cadastro_bling', 'Altere os dados cadastrais deste produto no Bling.');
+      }
+      const atualizado = await trx.updateTable('produtos')
+        .set({ ...body, atualizado_em: new Date() })
+        .where('id', '=', id).where('empresa_id', '=', c.empresaId)
+        .returningAll().executeTakeFirstOrThrow();
+      await trx.insertInto('auditoria').values({
+        empresa_id: c.empresaId,
+        usuario_id: c.userId,
+        acao: 'produto.atualizado',
+        entidade_tipo: 'produto',
+        entidade_id: id,
+        metadados: { campos: Object.keys(body) },
+      }).execute();
+      return atualizado;
+    });
   });
 
   app.get('/api/produtos/:id/estrutura', async (req) => {

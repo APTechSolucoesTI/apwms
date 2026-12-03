@@ -8,7 +8,7 @@ import { QUEUE_NAMES, socketRedisKey } from '@wms/shared';
 import type { WorkerContext } from './context.js';
 import { handleSyncBling } from './handlers/sync-bling.js';
 import { handleSyncMl } from './handlers/sync-ml.js';
-import { handleWebhookBling } from './handlers/webhook-bling.js';
+import { handleWebhookBling, recuperarWebhooksBling } from './handlers/webhook-bling.js';
 import { handleWebhookMl } from './handlers/webhook-ml.js';
 import { handleImprimirEtiquetas } from './handlers/imprimir-etiquetas.js';
 import { handleSeparacao } from './handlers/separacao.js';
@@ -90,6 +90,16 @@ const workers = QUEUE_NAMES.map(
 
 log.info(`Worker WMS iniciado. Filas: ${QUEUE_NAMES.join(', ')}`);
 
+let recuperacaoWebhooks: Promise<void> | undefined;
+function verificarRecebimentosBling() {
+  if (recuperacaoWebhooks) return;
+  recuperacaoWebhooks = recuperarWebhooksBling(ctx)
+    .catch((error: unknown) => log.warn({ error }, 'Não foi possível recuperar recebimentos Bling pendentes'))
+    .finally(() => { recuperacaoWebhooks = undefined; });
+}
+verificarRecebimentosBling();
+const intervaloRecuperacaoWebhooks = setInterval(verificarRecebimentosBling, 5 * 60_000).unref();
+
 /**
  * Reconciliação opcional por conexão. Com intervalo zero, remove agendas
  * antigas e mantém a atualização por webhook.
@@ -138,6 +148,7 @@ if (env.BLING_REQUESTS_ENABLED && env.WORKER_SYNC_EVERY_SECONDS > 0) {
 }
 
 const shutdown = async () => {
+  clearInterval(intervaloRecuperacaoWebhooks);
   await Promise.all(workers.map((w) => w.close()));
   await redis.quit();
   await queues.close();

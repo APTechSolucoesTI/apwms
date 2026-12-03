@@ -87,6 +87,32 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     };
   }
 
+  it('retoma fotos, composição e saldo da página incremental após gravar o cadastro', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const sincronizado = new Date('2026-12-03T11:05:00Z');
+    const { id } = await banco.insertInto('produtos').values({
+      empresa_id: empresaId, integracao_id: integracaoId, id_bling: resumo.id, codigo: 'KIT-RETOMADA',
+      nome: 'Kit da página', formato: 'E', sincronizado_catalogo_em: sincronizado,
+    }).returning('id').executeTakeFirstOrThrow();
+    const ler = vi.fn((rota: string) => {
+      if (rota === '/produtos') return [{ ...resumo, formato: 'E' }];
+      throw new Error('O detalhe já está gravado');
+    });
+    const enfileirarFotos = vi.fn().mockResolvedValue(undefined);
+    const proxima = vi.fn();
+
+    const produtos = await syncProdutos(ctx, cliente(ler), empresaId,
+      { produtos: 0, kits: 0, componentes: 0 }, vi.fn(), integracaoId, {
+        paginaIncremental: { numero: 2, limite: 25, verificadoDepoisDe: sincronizado, proxima },
+        enfileirarFotos,
+      });
+
+    expect(ler).toHaveBeenCalledTimes(1);
+    expect(produtos).toMatchObject([{ id: resumo.id, formato: 'E' }]);
+    expect(enfileirarFotos).toHaveBeenCalledWith(id);
+    expect(proxima).toHaveBeenCalledWith(null);
+  });
+
   it('grava fotos do detalhe e localização inicial uma vez, preservando a posição operacional manual', async () => {
     const { empresaId, integracaoId } = await novaConexao();
     const erros: string[] = [];
@@ -198,7 +224,17 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
         .selectAll()
         .where('id', '=', produto.id)
         .executeTakeFirstOrThrow(),
-    ).toMatchObject({ localizacao_bling: '14A', localizacao_wms: 'BIN-WMS' });
+    ).toMatchObject({ localizacao_bling: '19B', localizacao_wms: 'BIN-WMS' });
+    localizacaoBling = ' ';
+    await syncProdutos(ctx, client, empresaId, contadores, (erro) => erros.push(erro), integracaoId);
+    expect(
+      await banco.selectFrom('produtos').select(['localizacao_bling', 'localizacao_wms'])
+        .where('id', '=', produto.id).executeTakeFirstOrThrow(),
+    ).toEqual({ localizacao_bling: null, localizacao_wms: 'BIN-WMS' });
+    expect(await posicoes()).toEqual([
+      { localizacao: '14A', origem: 'bling', principal: false },
+      { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
+    ]);
     expect(erros).toEqual([]);
   });
 
@@ -226,6 +262,28 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     indisponivel = false;
     expect((await executar()).map(({ id }) => id)).toEqual([detalhe.id, outro.id]);
     expect(tentativasPrimeiro).toBe(1);
+  });
+
+  it('retoma o enfileiramento da foto de uma variação persistida com o pai', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const { rows } = await sql<{ agora: Date }>`select clock_timestamp() as agora`.execute(banco);
+    const pai = { ...resumo, formato: 'V', imagemURL: undefined };
+    const filho = { ...detalhe, id: detalhe.id + 1, codigo: 'FOTO-FILHO' };
+    const client = cliente((rota) => rota === '/produtos' ? [pai] : { ...pai, variacoes: [filho] });
+    const enfileirarFotos = vi.fn(async () => undefined)
+      .mockRejectedValueOnce(new Error('Fila de fotos indisponível'));
+    const executar = () => syncProdutos(
+      ctx, client, empresaId, { produtos: 0, kits: 0, componentes: 0 },
+      () => undefined, integracaoId, { cargaDesde: rows[0]!.agora, enfileirarFotos },
+    );
+    await expect(executar()).rejects.toThrow('Fila de fotos indisponível');
+    const { id } = await banco.selectFrom('produtos').select('id')
+      .where('integracao_id', '=', integracaoId).where('id_bling', '=', filho.id).executeTakeFirstOrThrow();
+    enfileirarFotos.mockClear();
+
+    await executar();
+
+    expect(enfileirarFotos).toHaveBeenCalledWith(id);
   });
 
   it('substitui o link da capa por uma foto armazenada pelo WMS', async () => {
@@ -256,6 +314,168 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       vi.unstubAllGlobals();
       await rm(root, { recursive: true });
     }
+  });
+
+  it('usa a cópia local da nova capa ao reordenar fotos já baixadas', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const sincronizar = (imagemURL: string) => syncProdutos(
+      ctx, cliente(() => ({ ...detalhe, imagemURL })), empresaId,
+      contadores, () => undefined, integracaoId, { produtoBlingId: detalhe.id },
+    );
+    await sincronizar(detalhe.imagemURL);
+    const { id } = await banco.selectFrom('produtos').select('id')
+      .where('integracao_id', '=', integracaoId).executeTakeFirstOrThrow();
+    const capaOriginal = `/api/storage/produtos/${empresaId}/${id}/${'a'.repeat(64)}.png`;
+    const capaNova = `/api/storage/produtos/${empresaId}/${id}/${'b'.repeat(64)}.png`;
+    const lateral = detalhe.midia.imagens.internas[0]!.link;
+    await banco.updateTable('produtos').set({ imagem_url: capaOriginal })
+      .where('id', '=', id).execute();
+    await banco.updateTable('produto_imagens').set({ url_armazenada: capaOriginal })
+      .where('produto_id', '=', id).where('url', '=', detalhe.imagemURL).execute();
+    await banco.updateTable('produto_imagens').set({ url_armazenada: capaNova })
+      .where('produto_id', '=', id).where('url', '=', lateral).execute();
+
+    await sincronizar(lateral);
+
+    expect(await banco.selectFrom('produtos').select('imagem_url')
+      .where('id', '=', id).executeTakeFirstOrThrow()).toEqual({ imagem_url: capaNova });
+  });
+
+  it('conserva a foto local quando o Bling renova o link do mesmo anexo', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const baseUrl = 'https://orgbling.s3.amazonaws.com/figura.png';
+    const sincronizar = (assinatura: string) => {
+      const link = `${baseUrl}?Assinatura=${assinatura}`;
+      return syncProdutos(ctx, cliente(() => ({
+        ...detalhe, imagemURL: link, midia: { imagens: { internas: [{ link, anexo: { id: 47 } }] } },
+      })), empresaId, contadores, () => undefined, integracaoId, { produtoBlingId: detalhe.id });
+    };
+    await sincronizar('original');
+    const { id } = await banco.selectFrom('produtos').select('id')
+      .where('integracao_id', '=', integracaoId).executeTakeFirstOrThrow();
+    const caminho = `/api/storage/produtos/${empresaId}/${id}/${'c'.repeat(64)}.png`;
+    await banco.updateTable('produto_imagens').set({ url_armazenada: caminho })
+      .where('produto_id', '=', id).execute();
+
+    await sincronizar('renovada');
+
+    expect(await banco.selectFrom('produto_imagens').select(['url', 'url_armazenada'])
+      .where('produto_id', '=', id).execute()).toEqual([
+      { url: `${baseUrl}?Assinatura=renovada`, url_armazenada: caminho },
+    ]);
+    expect(await banco.selectFrom('produtos').select('imagem_url')
+      .where('id', '=', id).executeTakeFirstOrThrow()).toEqual({ imagem_url: caminho });
+  });
+
+  it('sincroniza SKU, descrição e preço, preservando dados operacionais num cadastro existente', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const { id } = await banco.insertInto('produtos').values({
+      empresa_id: empresaId, integracao_id: integracaoId, id_bling: detalhe.id,
+      codigo: 'ANTIGO', nome: 'Nome antigo', situacao: 'I', localizacao_wms: 'WMS-1',
+      saldo_fisico: 7, saldo_virtual: 9, modo_separacao: 'medida', orientacao_medida: 'Corte manual',
+    }).returning('id').executeTakeFirstOrThrow();
+    const lerProduto = () => banco.selectFrom('produtos').selectAll()
+      .where('id', '=', id).executeTakeFirstOrThrow();
+    const sincronizar = (info: object) => syncProdutos(ctx, cliente(() => info), empresaId,
+      contadores, () => undefined, integracaoId, { produtoBlingId: detalhe.id });
+    const oficial = {
+      id: detalhe.id, codigo: 'NOVO', nome: 'Nome atualizado', descricaoCurta: 'Resumo',
+      descricaoComplementar: 'Completa', situacao: 'A', tipo: 'P', formato: 'S',
+      preco: 65.12, fornecedor: { precoCusto: 32.04 },
+    };
+    await sincronizar(oficial);
+    const atualizado = await lerProduto();
+    expect(atualizado).toMatchObject({
+      codigo: 'NOVO', nome: 'Nome atualizado', descricao_curta: 'Resumo',
+      descricao_complementar: 'Completa', situacao: 'A', localizacao_wms: 'WMS-1',
+      modo_separacao: 'medida', orientacao_medida: 'Corte manual',
+    });
+    expect([atualizado.preco, atualizado.preco_custo, atualizado.saldo_fisico, atualizado.saldo_virtual]
+      .map(Number)).toEqual([65.12, 32.04, 7, 9]);
+
+    await sincronizar({ id: detalhe.id, nome: oficial.nome, tipo: 'P', situacao: 'A', formato: 'S' });
+    expect(await lerProduto()).toMatchObject({
+      codigo: 'NOVO', descricao_curta: 'Resumo', preco: atualizado.preco, preco_custo: atualizado.preco_custo,
+    });
+
+    await sincronizar({ ...oficial, preco: 0, fornecedor: { precoCusto: 0 } });
+    const { preco, preco_custo } = await lerProduto();
+    expect([preco, preco_custo].map(Number)).toEqual([0, 0]);
+  });
+
+  it('importa variações do detalhe oficial do pai e mantém o vínculo no detalhe pontual do filho', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const idPai = 16062216480;
+    const filho = { ...resumo, id: 16062216481, codigo: 'VAR-01', preco: 19.9 };
+    const pai = { ...resumo, id: idPai, codigo: 'PAI', formato: 'V' };
+    const busca = () => banco.selectFrom('produtos').selectAll()
+      .where('empresa_id', '=', empresaId).where('integracao_id', '=', integracaoId)
+      .where('id_bling', '=', filho.id).executeTakeFirstOrThrow();
+    const sincronizar = (id: number, info: object) => syncProdutos(ctx, cliente(() => info), empresaId,
+      contadores, () => undefined, integracaoId, { produtoBlingId: id });
+    await sincronizar(idPai, {
+      ...pai,
+      variacoes: [{
+        ...filho, variacao: { nome: 'Tamanho:G;Cor:Verde', ordem: 2, produtoPai: { id: idPai, cloneInfo: false } },
+      }],
+    });
+    const primeira = await busca();
+    expect(primeira).toMatchObject({
+      codigo: 'VAR-01', id_bling_produto_pai: idPai, nome_variacao_bling: 'Tamanho:G;Cor:Verde',
+      ordem_variacao_bling: 2, herda_dados_pai_bling: false,
+    });
+    expect(Number(primeira.preco)).toBe(19.9);
+
+    await sincronizar(filho.id, { ...filho, preco: 25.90 });
+    expect(await busca()).toMatchObject({ id: primeira.id, id_bling_produto_pai: idPai });
+    await sincronizar(idPai, { ...pai, variacoes: [] });
+    expect(await busca()).toMatchObject({ id: primeira.id, id_bling_produto_pai: null, nome_variacao_bling: null });
+  });
+
+  it('consulta o cadastro próprio de uma variação em uma página posterior da reconciliação', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const { rows } = await sql<{ agora: Date }>`select clock_timestamp() as agora`.execute(banco);
+    const pai = { ...resumo, formato: 'V' };
+    const filho = { ...resumo, id: resumo.id + 1, idProdutoPai: pai.id };
+    const client = cliente((rota, opcoes) => {
+      if (rota === '/produtos') return opcoes?.query?.pagina === 1 ? [pai] : [filho];
+      if (rota === `/produtos/${pai.id}`) return { ...pai, variacoes: [filho] };
+      if (rota === `/produtos/${filho.id}`) return { ...filho, preco: 23.90 };
+      throw new Error(`Rota inesperada: ${rota}`);
+    });
+    const executar = (numero: number) => syncProdutos(ctx, client, empresaId, contadores,
+      () => undefined, integracaoId, {
+        paginaIncremental: { numero, limite: 1, verificadoDepoisDe: rows[0]!.agora, proxima: () => {} },
+      });
+    await executar(1);
+    await executar(2);
+
+    const produto = await banco.selectFrom('produtos').select(['preco', 'id_bling_produto_pai'])
+      .where('integracao_id', '=', integracaoId).where('id_bling', '=', filho.id).executeTakeFirstOrThrow();
+    expect({ ...produto, preco: Number(produto.preco) }).toEqual({ preco: 23.90, id_bling_produto_pai: pai.id });
+  });
+
+  it('marca a situação de exclusão do Bling e reativa o mesmo registro quando o produto volta', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const lerProduto = () => banco.selectFrom('produtos').selectAll()
+      .where('integracao_id', '=', integracaoId).where('id_bling', '=', detalhe.id).executeTakeFirstOrThrow();
+    const sincronizar = (situacao: string) => syncProdutos(ctx, cliente(() => ({ ...detalhe, situacao })),
+      empresaId, contadores, () => undefined, integracaoId, { produtoBlingId: detalhe.id });
+    await sincronizar('A');
+    const { id } = await lerProduto();
+    await sincronizar('E');
+    const excluido = await lerProduto();
+    expect(excluido).toMatchObject({ id, situacao: 'I', excluido_bling_em: expect.any(Date) });
+    await sincronizar('E');
+    expect((await lerProduto()).excluido_bling_em).toEqual(excluido.excluido_bling_em);
+    await sincronizar('A');
+    expect(await lerProduto()).toMatchObject({ id, situacao: 'A', excluido_bling_em: null });
   });
 
   it('registra a referência inicial do Bling em um produto previamente posicionado pelo WMS', async () => {
@@ -387,6 +607,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
           codigo: 'KIT',
           nome: kit.nome,
           formato: kit.formato,
+          modo_separacao: 'unidade',
         },
         {
           empresa_id: empresaId,
@@ -416,6 +637,8 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       .where('produto_pai_id', '=', pai!.id)
       .executeTakeFirstOrThrow();
     expect(componente).toEqual({ componente_id: filho!.id, lancamento_estoque: '' });
+    expect(await banco.selectFrom('produtos').select('modo_separacao').where('id', '=', pai!.id)
+      .executeTakeFirstOrThrow()).toEqual({ modo_separacao: 'unidade' });
   });
 
   it('mantém uma composição anterior se um componente novo ainda não estiver no catálogo', async () => {

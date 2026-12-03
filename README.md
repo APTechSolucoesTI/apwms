@@ -42,7 +42,7 @@ docs/
 - Para criar a conta administrativa no banco inicial, configure `SEED_ADMIN_EMAIL` e uma senha única com pelo menos 16 caracteres em `SEED_ADMIN_SENHA`. O seed não redefine a senha de contas existentes em produção.
 - O serviço `migrate` aplica as migrations, executa o seed quando configurado e precisa sair com código zero antes da API subir.
 - Aponte o domínio para o serviço `web`, na porta 80. Valide `/healthz` e `/api/health`.
-- Habilite `BLING_REQUESTS_ENABLED=true` nas instalações com uma conta Bling configurada. Mantenha `WORKER_SYNC_EVERY_SECONDS=0` para operar por webhook e consultas pontuais. Consulte os [detalhes da integração](docs/OPERACAO-WMS-FULL.md).
+- Habilite `BLING_REQUESTS_ENABLED=true` nas instalações com uma conta Bling configurada. Use `WORKER_SYNC_EVERY_SECONDS=3600` para habilitar a verificação de uma página de até 25 produtos alterados por hora. O valor padrão `0` mantém webhooks e consultas pontuais. Consulte os [detalhes da integração](docs/OPERACAO-WMS-FULL.md).
 
 ## Etapas
 
