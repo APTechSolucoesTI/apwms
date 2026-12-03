@@ -108,7 +108,7 @@ async function refreshAccessToken(
   params.set('refresh_token', refreshToken);
   // O Bling exige Basic Auth (client_id:client_secret) na renovação.
   const basicAuth = Buffer.from(`${row.client_id}:${clientSecret}`).toString('base64');
-  await limiter.take();
+  await limiter.take(true);
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -118,9 +118,10 @@ async function refreshAccessToken(
       Authorization: `Basic ${basicAuth}`,
     },
     body: params,
+    redirect: 'error',
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) await throwBlingResponse(response, limiter, 'Falha ao renovar token do Bling');
+  if (!response.ok) await throwBlingResponse(response, limiter, 'Falha ao renovar token do Bling', true);
   const token = (await response.json()) as BlingToken;
   if (!token.access_token) throw new BlingApiError(502, 'Token ausente na resposta do Bling');
   await db
@@ -150,16 +151,17 @@ async function throwBlingResponse(
   response: Response,
   limiter: BlingRateLimiter,
   reason: string,
+  oauth = false,
 ): Promise<never> {
   if (response.status === 429) {
-    throw await recordBlingThrottle(response, limiter);
+    throw await recordBlingThrottle(response, limiter, oauth);
   }
   throw new BlingApiError(response.status, reason);
 }
 
 /**
  * Cliente HTTP do Bling com renovação automática de token, controle de taxa,
- * orçamento diário e tratamento de 429.
+ * contagem de chamadas e tratamento de 429.
  */
 export class BlingClient {
   private accessToken: string;
@@ -196,6 +198,7 @@ export class BlingClient {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
+        redirect: 'error',
         signal: AbortSignal.timeout(30_000),
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       });

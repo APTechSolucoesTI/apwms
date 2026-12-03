@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BlingRateLimiter, BlingThrottleError, parseBlingRetryAfter } from './bling-rate-limit.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BlingRateLimiter, BlingThrottleError, parseBlingRetryAfter, recordBlingThrottle } from './bling-rate-limit.js';
 
 describe('Retry-After do Bling', () => {
   it('interpreta segundos e data HTTP, com proteção contra valores inválidos', () => {
@@ -28,15 +28,40 @@ describe.skipIf(!redisUrl)('limite do Bling compartilhado no Redis', () => {
     await Promise.all([first?.quit(), second?.quit()]);
   });
 
-  it('espaça os pedidos entre clientes independentes e separa contas', async () => {
+  it('espaça os pedidos de clientes e contas diferentes, com contagem por conta', async () => {
     const account = randomUUID();
     const a = new BlingRateLimiter(first, account);
     const b = new BlingRateLimiter(second, account);
     const started = performance.now();
     const ordens = await Promise.all([a.take(), b.take(), a.take(), b.take()]);
     expect(ordens.sort()).toEqual([1, 2, 3, 4]);
-    expect(performance.now() - started).toBeGreaterThanOrEqual(1000);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(1750);
+    const outraConta = performance.now();
     expect(await new BlingRateLimiter(second, randomUUID()).take()).toBe(1);
+    expect(performance.now() - outraConta).toBeGreaterThanOrEqual(550);
+  });
+
+  it('espaça chamadas de token entre contas diferentes', async () => {
+    const a = new BlingRateLimiter(first, randomUUID());
+    const b = new BlingRateLimiter(second, randomUUID());
+    await a.take(true);
+    const started = performance.now();
+    await b.take(true);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(3900);
+  }, 8000);
+
+  it('registra o período oficial e aplica pausa global para um 429 sem período', async () => {
+    const client = new BlingRateLimiter(first, randomUUID());
+    const pause = vi.spyOn(client, 'pause').mockResolvedValue(undefined);
+    const porSegundo = await recordBlingThrottle(Response.json({
+      error: { period: 'second' },
+    }, { status: 429, headers: { 'Retry-After': '90' } }), client);
+    expect(porSegundo).toMatchObject({ origin: 'bling', period: 'second', retryAfterMs: 90_000 });
+    expect(pause).toHaveBeenLastCalledWith(90_000, false);
+
+    const semPeriodo = await recordBlingThrottle(new Response(null, { status: 429 }), client);
+    expect(semPeriodo).toMatchObject({ origin: 'bling', period: null, retryAfterMs: 600_000 });
+    expect(pause).toHaveBeenLastCalledWith(600_000, true);
   });
 
   it('aplica a pausa comunicada pelo provedor a todos os consumidores da conta', async () => {
@@ -50,7 +75,11 @@ describe.skipIf(!redisUrl)('limite do Bling compartilhado no Redis', () => {
       throw new Error('O consumidor desrespeitou a pausa');
     } catch (error) {
       expect(error).toBeInstanceOf(BlingThrottleError);
-      expect(error).toMatchObject({ kind: 'provider', retryAfterMs: expect.any(Number) });
+      expect(error).toMatchObject({
+        kind: 'provider',
+        origin: 'cooldown',
+        retryAfterMs: expect.any(Number),
+      });
       expect((error as BlingThrottleError).retryAfterMs).toBeGreaterThan(5_000);
     }
   });

@@ -259,6 +259,9 @@ export async function handleSyncBling(
         saldos_atualizados: contadores.saldos,
         anuncios_mlb: contadores.anuncios,
         amostras_erro: contadores.amostrasErro,
+        ...(error instanceof BlingThrottleError && {
+          limite_bling: { origem: error.origin, periodo: error.period, retentar_apos_ms: error.retryAfterMs },
+        }),
         duracao_ms: Date.now() - inicio,
       },
     });

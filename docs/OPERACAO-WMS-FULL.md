@@ -30,7 +30,7 @@ As remessas já registradas permanecem disponíveis. As etiquetas oficiais de pr
 
 Com a conexão configurada, habilite `BLING_REQUESTS_ENABLED=true`. O intervalo padrão `WORKER_SYNC_EVERY_SECONDS=0` mantém o catálogo atualizado via webhook e permite consultas pontuais. Use **Sincronizar** uma vez para carregar o catálogo de uma conexão já cadastrada. A carga guarda o progresso para retomar se for interrompida.
 
-API e workers compartilham no Redis a cadência de até três requisições em um segundo por conta. Um `429` pausa as chamadas e respeita o `Retry-After` quando enviado. Na Nadel, faça cargas completas fora da janela de sincronização do APBling, das 18h às 19h. [Limites do Bling](https://developer.bling.com.br/limites)
+API e workers compartilham no Redis a cadência de até duas reservas em um segundo para o WMS. Chamadas de token têm intervalo mínimo de quatro segundos. Um `429` pausa as chamadas e respeita o `Retry-After` quando enviado. Se o retorno não identificar o período afetado, a pausa vale para todas as contas do WMS. Na Nadel, faça cargas completas fora da janela de sincronização do APBling, das 18h às 19h. [Limites do Bling](https://developer.bling.com.br/limites)
 
 ### OAuth e webhooks
 

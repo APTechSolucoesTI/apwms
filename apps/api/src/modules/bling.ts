@@ -14,10 +14,11 @@ const connectSchema = z.object({
 });
 
 async function fetchBling(limiter: BlingRateLimiter, url: string | URL, init: RequestInit) {
+  const oauth = new URL(url).pathname.endsWith('/oauth/token');
   try {
-    await limiter.take();
-    const response = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000) });
-    if (response.status === 429) throw await recordBlingThrottle(response, limiter);
+    await limiter.take(oauth);
+    const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(15_000) });
+    if (response.status === 429) throw await recordBlingThrottle(response, limiter, oauth);
     return response;
   } catch (error) {
     if (error instanceof BlingThrottleError) {
