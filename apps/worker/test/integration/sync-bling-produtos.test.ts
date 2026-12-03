@@ -374,6 +374,50 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     expect(contadores.produtos).toBe(2);
   });
 
+  it('importa os componentes de um kit quando o Bling deixa o lançamento de estoque em branco', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const kit = { id: 101, nome: 'Kit', formato: 'E', tipo: 'P', situacao: 'A' };
+    const [pai, filho] = await banco
+      .insertInto('produtos')
+      .values([
+        {
+          empresa_id: empresaId,
+          integracao_id: integracaoId,
+          id_bling: kit.id,
+          codigo: 'KIT',
+          nome: kit.nome,
+          formato: kit.formato,
+        },
+        {
+          empresa_id: empresaId,
+          integracao_id: integracaoId,
+          id_bling: 102,
+          codigo: 'PECA',
+          nome: 'Peça',
+        },
+      ])
+      .returning('id')
+      .execute();
+    const client = cliente(() => ({
+      tipoEstoque: 'V',
+      lancamentoEstoque: '',
+      componentes: [{ produto: { id: 102 }, quantidade: 2 }],
+    }));
+    const contadores = { produtos: 0, kits: 0, componentes: 0 };
+    const erros = vi.fn();
+
+    await syncEstruturas(ctx, client, empresaId, [kit], contadores, erros, integracaoId);
+
+    expect(erros).not.toHaveBeenCalled();
+    expect(contadores).toMatchObject({ kits: 1, componentes: 1 });
+    const componente = await banco
+      .selectFrom('produto_composicoes')
+      .select(['componente_id', 'lancamento_estoque'])
+      .where('produto_pai_id', '=', pai!.id)
+      .executeTakeFirstOrThrow();
+    expect(componente).toEqual({ componente_id: filho!.id, lancamento_estoque: '' });
+  });
+
   it('mantém uma composição anterior se um componente novo ainda não estiver no catálogo', async () => {
     const { empresaId, integracaoId } = await novaConexao();
     const ids = { kit: 101, conhecido: 102, ausente: 103 };

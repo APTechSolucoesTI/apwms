@@ -5,7 +5,7 @@ import { BlingApiError, isBlingApiError, type BlingClient } from '../integration
 
 type EstruturaBling = {
   tipoEstoque: 'F' | 'V';
-  lancamentoEstoque: 'A' | 'M' | 'P';
+  lancamentoEstoque: '' | 'A' | 'M' | 'P';
   componentes: { produto: { id: number }; quantidade: number }[];
 };
 
@@ -418,7 +418,7 @@ export async function syncEstruturas(
     if (
       !Array.isArray(estrutura?.componentes) ||
       !['F', 'V'].includes(estrutura.tipoEstoque) ||
-      !['A', 'M', 'P'].includes(estrutura.lancamentoEstoque)
+      !['', 'A', 'M', 'P'].includes(estrutura.lancamentoEstoque)
     ) {
       registrarErro(`estrutura ${kit.id}: resposta incompleta do Bling`);
       continue;
