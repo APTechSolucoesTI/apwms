@@ -38,6 +38,7 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     ]).execute();
     await db.insertInto('usuarios').values({ id: userId, nome: 'Teste', email: 'wms@example.test', senha_hash: 'teste' }).execute();
     const produto = await db.insertInto('produtos').values({ empresa_id: empresaId, codigo: 'A-1', nome: 'Produto oficial' }).returning('id').executeTakeFirstOrThrow();
+    await db.insertInto('produtos').values({ empresa_id: empresaId, codigo: 'A-1', nome: 'Cadastro excluído', situacao: 'E' }).execute();
     await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: produto.id, localizacao: 'A01', quantidade: 4, quantidade_validada: true }).execute();
     app.addHook('preHandler', async (req) => {
       req.ctx = { empresaId: req.headers['x-test-company'] ? outraEmpresaId : empresaId, userId, papel: 'admin' } as RequestContext;
@@ -85,5 +86,7 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     expect(Number((await scan('separar', randomUUID())).json().item.qtd_coletada)).toBe(2);
     expect(Number((await scan('conferir', randomUUID())).json().item.qtd_conferida_zpl)).toBe(1);
     expect((await scan('conferir', randomUUID())).json().item.status_item).toBe('conferido');
+    expect((await app.inject({ method: 'POST', url: `/api/separacao/remessa/${id}/conferir-final`, payload: { nf_numero: 'QA-123' } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/separacao/remessa/${id}/concluir` })).json().remessa.status_wms).toBe('concluido');
   });
 });

@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { FileUp, Package, X } from 'lucide-react';
@@ -44,7 +44,6 @@ async function embalarArquivo(file: File): Promise<Envio> {
 }
 
 export function FullImportWizard({ onClose }: { onClose: () => void }) {
-  const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [envio, setEnvio] = useState<Envio>();
   const [duplicar, setDuplicar] = useState(false);
@@ -90,10 +89,10 @@ export function FullImportWizard({ onClose }: { onClose: () => void }) {
         <Button type="button" size="icon" variant="ghost" aria-label="Fechar importação" disabled={ocupado} onClick={onClose}><X className="size-4" /></Button>
       </CardHeader>
       <CardContent className="space-y-4 pt-4">
-        <form className="flex flex-wrap items-end gap-3" onSubmit={analisar}>
+        <form className="flex flex-col gap-3 sm:flex-row sm:items-end" onSubmit={analisar}>
           <div className="min-w-0 flex-1 space-y-2 sm:max-w-md">
             <Label htmlFor="zpl-arquivo">Arquivo de etiquetas</Label>
-            <Input id="zpl-arquivo" ref={picker} type="file" accept=".txt,.zpl,text/plain" disabled={ocupado} onChange={(e) => {
+            <Input id="zpl-arquivo" type="file" accept=".txt,.zpl,text/plain" disabled={ocupado} onChange={(e) => {
               setFile(e.target.files?.[0]); setEnvio(undefined); previa.reset(); confirmar.reset();
             }} />
           </div>
@@ -117,22 +116,32 @@ export function FullImportWizard({ onClose }: { onClose: () => void }) {
                 {duplicar && <div className="space-y-2"><Label htmlFor="motivo-duplicacao">Motivo da nova importação</Label><Input id="motivo-duplicacao" value={motivo} onChange={e => setMotivo(e.target.value)} maxLength={500} /></div>}
               </div>
             )}
-            <div className="max-h-[52vh] overflow-auto rounded-md border">
+            <ul className="max-h-[52vh] space-y-2 overflow-y-auto rounded-md md:hidden" aria-label="Itens analisados">
+              {resultado.itens.map(item => (
+                <li key={JSON.stringify([item.sku, item.barcode])} className="space-y-2 rounded-md border p-3">
+                  <ProdutoPrevia item={item} />
+                  <div className="break-words text-xs"><span className="font-mono">{item.barcode}</span> · {item.description}</div>
+                  <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                    <div><dt className="text-muted-foreground">Solicitado / disponível</dt><dd className="font-medium tabular-nums">{item.quantity} / {item.disponivel ?? 'A validar'}</dd></div>
+                    <div><dt className="text-muted-foreground">Separado / conferido</dt><dd className="font-medium tabular-nums">{item.separado} / {item.conferido}</dd></div>
+                    <div className="col-span-2"><dt className="text-muted-foreground">Localização</dt><dd>{item.locais.join(' · ') || '—'}</dd></div>
+                  </dl>
+                  <SituacaoPrevia item={item} />
+                </li>
+              ))}
+            </ul>
+            <div className="hidden max-h-[52vh] overflow-auto rounded-md border md:block">
               <table className="data-table min-w-[760px]">
                 <thead><tr><th scope="col">Produto</th><th scope="col">Etiqueta Mercado Livre</th><th scope="col" className="text-right">Solicitado</th><th scope="col" className="text-right">Disponível</th><th scope="col" className="text-right">Separado / conferido</th><th scope="col">Localização</th><th scope="col">Situação</th></tr></thead>
                 <tbody>{resultado.itens.map(item => (
                   <tr key={JSON.stringify([item.sku, item.barcode])}>
-                    <td><div className="flex items-center gap-2">
-                      {item.foto ? <img src={item.foto} alt="" loading="lazy" className="size-10 rounded-md border object-contain" /> : <Package className="size-8 shrink-0 text-muted-foreground" aria-hidden="true" />}
-                      <div><p className="max-w-56 text-sm font-semibold">{item.nome ?? 'Sem vínculo no catálogo'}</p><span className="font-mono text-xs">{item.sku}</span></div>
-                    </div></td>
+                    <td><ProdutoPrevia item={item} /></td>
                     <td><span className="font-mono text-xs">{item.barcode}</span><p className="max-w-64 text-xs text-muted-foreground">{item.description}</p></td>
                     <td className="text-right tabular-nums">{item.quantity}</td>
                     <td className="text-right tabular-nums">{item.disponivel ?? 'A validar'}</td>
                     <td className="text-right tabular-nums">{item.separado} / {item.conferido}</td>
                     <td>{item.locais.join(' · ') || '—'}</td>
-                    <td>{item.problemas.length ? <div className="space-y-1"><ul className="list-disc space-y-1 pl-4 text-xs text-danger-fg">{item.problemas.map(problema => <li key={problema}>{problema}</li>)}</ul>
-                      {item.produtoId && <Link to="/produtos/$id" params={{ id: item.produtoId }} className="text-xs font-semibold text-primary-strong underline" target="_blank" rel="noopener">Revisar produto</Link>}</div> : <Badge variant="success">Pronto</Badge>}</td>
+                    <td><SituacaoPrevia item={item} /></td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -148,4 +157,19 @@ export function FullImportWizard({ onClose }: { onClose: () => void }) {
       </CardContent>
     </Card>
   );
+}
+
+function ProdutoPrevia({ item }: { item: Previa['itens'][number] }) {
+  return <div className="flex min-w-0 items-center gap-2">
+    {item.foto ? <img src={item.foto} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border object-contain" /> : <Package className="size-8 shrink-0 text-muted-foreground" aria-hidden="true" />}
+    <div className="min-w-0 break-words"><p className="max-w-56 text-sm font-semibold">{item.nome ?? 'Sem vínculo no catálogo'}</p><span className="font-mono text-xs">{item.sku}</span></div>
+  </div>;
+}
+
+function SituacaoPrevia({ item }: { item: Previa['itens'][number] }) {
+  if (!item.problemas.length) return <Badge variant="success">Pronto</Badge>;
+  return <div className="space-y-1">
+    <ul className="list-disc space-y-1 pl-4 text-xs text-danger-fg">{item.problemas.map(problema => <li key={problema}>{problema}</li>)}</ul>
+    {item.produtoId && <Link to="/produtos/$id" params={{ id: item.produtoId }} className="text-xs font-semibold text-primary-strong underline" target="_blank" rel="noopener">Revisar produto</Link>}
+  </div>;
 }

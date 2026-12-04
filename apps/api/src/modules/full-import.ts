@@ -39,7 +39,11 @@ function lerArquivo(input: z.infer<typeof arquivoSchema>) {
 type ArquivoFull = ReturnType<typeof lerArquivo>;
 type Db = Resources['db'];
 const chave = (sku: string) => sku.trim().toUpperCase();
-const campos = ['id', 'codigo', 'nome', 'situacao', 'formato', 'modo_separacao', 'imagem_url', 'gtin'] as const;
+const campos = ['id', 'codigo', 'nome', 'situacao', 'formato', 'modo_separacao', 'imagem_url', 'gtin', 'excluido_bling_em'] as const;
+
+function excluido(produto: { situacao: string; excluido_bling_em: Date | null }) {
+  return produto.situacao.toUpperCase() === 'E' || produto.excluido_bling_em !== null;
+}
 
 async function encontrarDuplicidade(db: Db, empresaId: string, arquivo: ArquivoFull) {
   return db.selectFrom('remessas_full')
@@ -64,8 +68,10 @@ async function montarPrevia(db: Db, empresaId: string, arquivo: ArquivoFull) {
   }
   function associados(sku: string) {
     const todos = porSku.get(chave(sku)) ?? [];
-    const vinculados = todos.filter((produto) => produto.integracao_id);
-    return vinculados.length ? vinculados : todos;
+    const existentes = todos.filter(produto => !excluido(produto));
+    const vinculados = existentes.filter(produto => produto.integracao_id);
+    if (vinculados.length) return vinculados;
+    return existentes.length ? existentes : todos;
   }
   const kits = produtos.filter(p => p.formato === 'E' || p.modo_separacao === 'kit');
   const composicoes = kits.length ? await db.selectFrom('produto_composicoes').selectAll()
@@ -107,14 +113,14 @@ async function montarPrevia(db: Db, empresaId: string, arquivo: ArquivoFull) {
     const problemas: string[] = [];
     if (candidatos.length > 1 || (codigos.get(chave(linha.barcode))?.size ?? 0) > 1) problemas.push('Associação ambígua entre SKU e código da etiqueta.');
     if (!candidatos.length) problemas.push('SKU não encontrado nesta empresa.');
-    if (produto && produto.situacao.toUpperCase() !== 'A') problemas.push('Produto inativo.');
+    if (produto && (produto.situacao.toUpperCase() !== 'A' || excluido(produto))) problemas.push('Produto inativo ou excluído no Bling.');
     const kit = produto && (produto.formato === 'E' || produto.modo_separacao === 'kit');
     const partes = !produto ? [] : kit
       ? composicoes.filter(c => c.produto_pai_id === produto.id).map(c => ({ produtoId: c.componente_id, quantidade: Number(c.quantidade), nome: filhosPorId.get(c.componente_id)?.nome }))
       : [{ produtoId: produto.id, quantidade: 1, nome: produto.nome }];
     if (kit && (!partes.length || partes.some(p => {
       const filho = filhosPorId.get(p.produtoId);
-      return !filho || filho.situacao !== 'A' || filho.formato === 'E' || filho.modo_separacao === 'kit' || !Number.isSafeInteger(p.quantidade) || p.quantidade < 1;
+      return !filho || filho.situacao !== 'A' || excluido(filho) || filho.formato === 'E' || filho.modo_separacao === 'kit' || !Number.isSafeInteger(p.quantidade) || p.quantidade < 1;
     }))) problemas.push('Kit sem composição operacional válida. Revise os componentes no catálogo.');
     for (const parte of partes) demanda.set(parte.produtoId, (demanda.get(parte.produtoId) ?? 0) + parte.quantidade * linha.quantity);
     return { ...linha, produto, kit, partes, problemas };
