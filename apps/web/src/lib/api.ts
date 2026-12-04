@@ -9,6 +9,16 @@ export class ApiError extends Error {
   }
 }
 
+let empresaDaPagina: string | undefined;
+
+export function fixarEmpresaDaPagina(empresaId: string) {
+  empresaDaPagina ??= empresaId;
+}
+
+export function limparEmpresaDaPagina() {
+  empresaDaPagina = undefined;
+}
+
 export async function api<T>(
   path: string,
   options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
@@ -17,9 +27,11 @@ export async function api<T>(
     method: options.method ?? 'GET',
     credentials: 'same-origin',
     signal: options.signal,
-    ...(options.body !== undefined
-      ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(options.body) }
-      : {}),
+    headers: {
+      ...(empresaDaPagina ? { 'x-wms-empresa': empresaDaPagina } : {}),
+      ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   }).catch((error: unknown) => {
     if (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') throw error;
     throw new ApiError(0, 'network_error', 'Não foi possível conectar. Tente novamente.');
@@ -32,6 +44,9 @@ export async function api<T>(
   }
   if (!response.ok) {
     const error = (data as { error?: { code?: string; message?: string; details?: Record<string, string[]> } }).error;
+    if (error?.code === 'empresa_alterada' && empresaDaPagina) {
+      window.location.replace('/dashboard');
+    }
     throw new ApiError(response.status, error?.code ?? 'internal', error?.message ?? 'Não foi possível concluir a operação.', error?.details);
   }
   return data as T;

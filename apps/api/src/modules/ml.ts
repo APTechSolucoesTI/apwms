@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { requireAdmin, requireEmpresa, ApiError } from '../authz/context.js';
 import { encryptSecret, decryptSecret } from '@wms/db';
 import type { Resources } from './resources.js';
+import { camposDiagnosticoMl, diagnosticarContaMl } from './ml-auth.js';
 
 const connectSchema = z.object({
   /** Nome da conta ML (ex.: "Mercado Livre Nadel"). */
@@ -226,39 +227,22 @@ export function registerMl(app: FastifyInstance, r: Resources) {
     return reply.header('Cache-Control', 'no-store').redirect('/settings/integracao', 303);
   });
 
-  app.post('/api/integrations/ml/diagnostico', async (req) => {
+  app.post('/api/integrations/ml/diagnostico', async (req, reply) => {
     const c = requireAdmin(req.ctx);
     const { integracaoId } = z
       .object({ integracaoId: z.string().uuid().optional() })
       .parse(req.body ?? {});
     const base = r.db
       .selectFrom('integracao_ml')
-      .select(['nome', 'encrypted_access_token', 'user_id', 'escopos'])
+      .select(camposDiagnosticoMl)
       .where('empresa_id', '=', c.empresaId);
     const row = integracaoId
       ? await base.where('id', '=', integracaoId).executeTakeFirst()
       : await base.orderBy('conectado_em', 'desc').executeTakeFirst();
 
     if (!row) throw new ApiError(404, 'nao_integrado', 'Nenhuma conta Mercado Livre cadastrada.');
-    if (!row.encrypted_access_token)
-      throw new ApiError(409, 'autorizacao_pendente', 'A conta ainda não foi autorizada no Mercado Livre.');
-
-    const accessToken = decryptSecret(row.encrypted_access_token, r.env.CREDENTIALS_ENCRYPTION_KEY);
-    const response = await fetch('https://api.mercadolibre.com/users/me', {
-      headers: { Authorization: 'Bearer ' + accessToken, Accept: 'application/json' },
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => {
-      throw new ApiError(502, 'ml_indisponivel', 'Não foi possível consultar o Mercado Livre. Tente novamente.');
-    });
-    const usuario = response.ok
-      ? z.object({ id: mlIdentifier }).safeParse(await response.json().catch(() => null))
-      : null;
-    return {
-      conexao: row.nome,
-      access_token_valido: usuario?.success === true && usuario.data.id === row.user_id,
-      usuario_status: response.status,
-      escopos: row.escopos,
-    };
+    reply.header('Cache-Control', 'no-store');
+    return diagnosticarContaMl(r.db, c.empresaId, row, r.env.CREDENTIALS_ENCRYPTION_KEY);
   });
 
   app.get('/api/integrations/ml/syncs', async (req) => {
@@ -276,11 +260,12 @@ export function registerMl(app: FastifyInstance, r: Resources) {
 
   app.get('/api/remessas-full', async (req) => {
     const c = requireEmpresa(req.ctx);
-    const { page, pageSize, search } = z.object({ page: z.coerce.number().default(1), pageSize: z.coerce.number().default(20), search: z.string().optional() }).parse(req.query);
+    const { page, pageSize, search } = z.object({ page: z.coerce.number().int().positive().default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20), search: z.string().max(160).optional() }).parse(req.query);
     const base = r.db.selectFrom('remessas_full').where('empresa_id', '=', c.empresaId);
     const filtrado = search ? base.where('id_remessa_ml', 'ilike', `%${search}%`) : base;
     const [items, total] = await Promise.all([
-      filtrado.selectAll().orderBy('criado_em', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
+      filtrado.select(['id', 'id_remessa_ml', 'status_wms', 'qtd_itens', 'qtd_itens_confirmados', 'criado_em'])
+        .orderBy('criado_em', 'desc').orderBy('id', 'desc').limit(pageSize).offset((page - 1) * pageSize).execute(),
       filtrado.select((eb) => eb.fn.countAll<number>().as('total')).executeTakeFirst(),
     ]);
     return { items, total: Number(total?.total ?? 0), page, pageSize };
@@ -289,7 +274,11 @@ export function registerMl(app: FastifyInstance, r: Resources) {
   app.get('/api/remessas-full/:id', async (req) => {
     const c = requireEmpresa(req.ctx);
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const remessa = await r.db.selectFrom('remessas_full').selectAll().where('id', '=', id).where('empresa_id', '=', c.empresaId).executeTakeFirst();
+    const remessa = await r.db.selectFrom('remessas_full').select([
+      'id', 'id_remessa_ml', 'status', 'status_wms', 'data_criacao', 'data_agendamento_cd', 'destino_cd',
+      'qtd_itens', 'qtd_itens_confirmados', 'nf_numero', 'nf_data', 'etiquetas_baixadas_em', 'observacao',
+      'criado_em', 'atualizado_em', 'zpl_nome', 'zpl_envio_externo',
+    ]).where('id', '=', id).where('empresa_id', '=', c.empresaId).executeTakeFirst();
     if (!remessa) throw new ApiError(404, 'not_found', 'Remessa não encontrada.');
     const itens = await r.db.selectFrom('remessa_itens').selectAll().where('remessa_id', '=', id).execute();
     const volumes = await r.db.selectFrom('remessa_volumes').selectAll().where('remessa_id', '=', id).execute();

@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
-import { Link } from '@tanstack/react-router';
 import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, Check, ChevronDown, CircleAlert, ClipboardList, LockKeyhole, MapPin, Package, PackageCheck, Pause, Undo2 } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, ClipboardList, LockKeyhole, MapPin, Package, PackageCheck, Pause, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api, ApiError } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
@@ -11,13 +10,15 @@ import { Progress } from '@/components/ui/progress';
 import { ConfirmacaoColetor } from './confirmacao-coletor';
 import { CarregandoColetor, EstadoColetor } from './estado-coletor';
 import { PainelLeitura } from './painel-leitura';
+import { FinalizarColetor } from './finalizar-coletor';
+import { tocarLeitura } from './som-leitura';
 import {
   estaConferido, exibicaoItem, formatarQuantidade, proximoItemPendente, remessaAberta,
   type AtualizacaoItem, type ItemSeparacao, type RegistroSeparacao,
 } from './separacao';
 
-type UltimoRegistro = { item: AtualizacaoItem; quantidadeAnterior: number };
-type Comando = { itemId: string; registro: RegistroSeparacao } | { desfazer: UltimoRegistro };
+type UltimoRegistro = { item: AtualizacaoItem; quantidadeAnterior: number; conferenciaAnterior?: number };
+type Comando = { itemId: string; registro: RegistroSeparacao; operacaoId: string; etapa?: 'separar' | 'conferir' } | { desfazer: UltimoRegistro };
 
 function itensQuery(remessaId: string) {
   return queryOptions({
@@ -33,7 +34,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
   const separacao = useQuery(opcoesItens);
   const remessa = useQuery({
     queryKey: ['remessa', remessaId],
-    queryFn: ({ signal }) => api<{ remessa: { id_remessa_ml: string; status_wms: string } }>(`/api/remessas-full/${remessaId}`, { signal }),
+    queryFn: ({ signal }) => api<{ remessa: { id_remessa_ml: string; status_wms: string; nf_numero: string | null } }>(`/api/remessas-full/${remessaId}`, { signal }),
   });
   const processando = useRef(false);
   const [itemAtivo, setItemAtivo] = useState<string>();
@@ -44,21 +45,23 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
   const [sincronizar, setSincronizar] = useState(false);
 
   const gravar = useMutation({
+    retry: (falhas, erro) => falhas === 0 && erro instanceof ApiError && erro.status === 0,
     mutationFn: async (comando: Comando) => {
       if ('desfazer' in comando) {
-        const { item: anterior, quantidadeAnterior } = comando.desfazer;
+        const { item: anterior, quantidadeAnterior, conferenciaAnterior } = comando.desfazer;
         const { itens } = await queryClient.fetchQuery(opcoesItens);
         const persistido = itens.find(({ id }) => id === anterior.id);
         if (!persistido || persistido.atualizado_em !== anterior.atualizado_em) {
           throw new ApiError(409, 'item_modificado', 'Este item foi atualizado desde a última leitura. Confira a quantidade atual na lista.');
         }
         return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${anterior.id}/voltar`, {
-          method: 'POST', body: { qtd_coletada: quantidadeAnterior },
+          method: 'POST', body: { qtd_coletada: quantidadeAnterior, qtd_conferida_zpl: conferenciaAnterior, atualizado_em: anterior.atualizado_em },
         });
       }
       const { itemId, registro } = comando;
       return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${itemId}/conferir`, {
-        method: 'POST', body: { ok: registro.ok, qtd_coletada: registro.qtdColetada, observacao: registro.observacao },
+        method: 'POST', body: { ok: registro.ok, qtd_coletada: registro.qtdColetada, observacao: registro.observacao,
+          codigo: registro.codigo, manual: registro.manual, componentes: registro.componentes, operacaoId: comando.operacaoId, etapa: comando.etapa },
       });
     },
   });
@@ -66,6 +69,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
   const lista = separacao.data?.itens ?? [];
   const selecionado = lista.find((atual) => atual.id === itemAtivo && !estaConferido(atual));
   const item = selecionado ?? proximoItemPendente(lista);
+  const etapa = item?.codigo_etiqueta_ml ? (Number(item.qtd_coletada) < Number(item.qtd_confirmada) ? 'separar' : 'conferir') : undefined;
   const concluidos = lista.filter(estaConferido).length;
   const tituloRemessa = remessa.data?.remessa.id_remessa_ml;
   const bloqueada = Boolean(remessa.data && !remessaAberta(remessa.data.remessa.status_wms));
@@ -79,7 +83,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
     return resultado.isSuccess;
   }
 
-  async function executar(comando: Comando, quantidadeAnterior?: number) {
+  async function executar(comando: Comando, quantidadeAnterior?: number, conferenciaAnterior?: number) {
     if (processando.current || bloqueada || sincronizar) return false;
     processando.current = true;
     setNotificacao(undefined);
@@ -98,26 +102,32 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
         setRevisaoLeitor((revisao) => revisao + 1);
         setNotificacao({ tipo: 'sucesso', texto: 'Última confirmação desfeita.' });
       } else if (comando.registro.ok) {
-        setUltimoRegistro({ item: atualizado, quantidadeAnterior: quantidadeAnterior ?? 0 });
+        setUltimoRegistro({ item: atualizado, quantidadeAnterior: quantidadeAnterior ?? 0, conferenciaAnterior });
         const salvo = itensAtuais.find((linha) => linha.id === atualizado.id);
         if (salvo && estaConferido(salvo)) {
           setItemAtivo(proximoItemPendente(itensAtuais, atualizado.id)?.id);
           setNotificacao({ tipo: 'sucesso', texto: 'Item conferido.' });
         } else {
           setItemAtivo(atualizado.id);
-          setNotificacao({ tipo: 'sucesso', texto: 'Quantidade registrada. Continue neste item.' });
+          const coletaCompleta = item?.codigo_etiqueta_ml && comando.etapa === 'separar' && Number(atualizado.qtd_coletada) === Number(item.qtd_confirmada);
+          setNotificacao({ tipo: 'sucesso', texto: coletaCompleta ? 'Separação completa. Confira as unidades deste item.' : 'Quantidade registrada. Continue neste item.' });
         }
       } else {
         setUltimoRegistro(undefined);
         setNotificacao({ tipo: 'sucesso', texto: 'Divergência registrada. Este item precisa de nova conferência.' });
       }
       if (atualizado.status_item !== 'erro' && 'vibrate' in navigator) navigator.vibrate(35);
+      tocarLeitura(atualizado.status_item !== 'erro');
       void queryClient.invalidateQueries({ queryKey: opcoesItens.queryKey });
       return true;
     } catch (falha) {
+      tocarLeitura(false);
       if (falha instanceof ApiError && falha.code === 'item_modificado') {
         setUltimoRegistro(undefined);
         setNotificacao({ tipo: 'erro', texto: falha.message });
+      } else if (falha instanceof ApiError && falha.code === 'etapa_alterada') {
+        setNotificacao({ tipo: 'erro', texto: falha.message });
+        await atualizarItens();
       } else if (falha instanceof ApiError && falha.code === 'separacao_fechada') {
         setNotificacao({ tipo: 'erro', texto: 'A remessa foi encerrada para separação. Volte à fila para continuar.' });
         void remessa.refetch();
@@ -126,7 +136,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
         setNotificacao({ tipo: 'erro', texto: 'Não foi possível confirmar o resultado. Confira a quantidade registrada antes de repetir a leitura.' });
         await atualizarItens();
       } else {
-        setNotificacao({ tipo: 'erro', texto: falha.status === 409 ? falha.message : 'Não foi possível registrar a conferência. Tente novamente.' });
+        setNotificacao({ tipo: 'erro', texto: [409, 422].includes(falha.status) ? falha.message : 'Não foi possível registrar a conferência. Tente novamente.' });
       }
       return false;
     } finally {
@@ -168,7 +178,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
         </EstadoColetor>
       ) : bloqueada ? (
         <EstadoColetor icon={PackageCheck} titulo="Separação encerrada" descricao="Acompanhe a situação desta remessa na tela de detalhes.">
-          <Button asChild><Link to="/full/$id" params={{ id: remessaId }}>Ver remessa <ArrowRight className="size-4" aria-hidden="true" /></Link></Button>
+          {remessa.data?.remessa.status_wms === 'conferido' ? <FinalizarColetor remessaId={remessaId} status="conferido" /> : <Button onClick={voltarParaFila}>Voltar à fila</Button>}
         </EstadoColetor>
       ) : !lista.length ? (
         <EstadoColetor icon={ClipboardList} titulo="Esta remessa está sem itens" descricao="Os produtos aparecerão aqui quando estiverem disponíveis na remessa.">
@@ -195,12 +205,12 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
           {item ? (
             <div className="grid items-start gap-3 sm:gap-4 lg:grid-cols-[1.12fr_1fr]">
               <ProdutoAtual key={`produto-${item.id}`} item={item} indice={lista.indexOf(item) + 1} />
-              <PainelLeitura key={`leitor-${item.id}-${revisaoLeitor}`} item={item} ocupado={gravar.isPending} indisponivel={sincronizar}
-                registrar={(registro) => executar({ itemId: item.id, registro }, Number(item.qtd_coletada))} />
+              <PainelLeitura key={`leitor-${item.id}-${etapa}-${revisaoLeitor}`} item={item} ocupado={gravar.isPending} indisponivel={sincronizar}
+                registrar={(registro) => executar({ itemId: item.id, registro, etapa, operacaoId: crypto.randomUUID() }, Number(item.qtd_coletada), item.qtd_conferida_zpl != null ? Number(item.qtd_conferida_zpl) : undefined)} />
             </div>
           ) : (
-            <EstadoColetor icon={PackageCheck} titulo="Separação concluída" descricao="Todos os itens conferem com a remessa. Abra os detalhes para registrar a nota fiscal e fazer a conferência final.">
-              <Button asChild><Link to="/full/$id" params={{ id: remessaId }}>Abrir conferência final <ArrowRight className="size-4" aria-hidden="true" /></Link></Button>
+            <EstadoColetor icon={PackageCheck} titulo="Itens separados e conferidos" descricao="Registre a nota fiscal do Full para concluir a conferência.">
+              <FinalizarColetor remessaId={remessaId} status="separando" />
             </EstadoColetor>
           )}
 
@@ -263,8 +273,9 @@ function ProdutoAtual({ item, indice }: { item: ItemSeparacao; indice: number })
           </div>
         </div>
         <div className="border-l border-current/15 px-3 py-3 text-right sm:px-4">
-          <p className="text-xs font-semibold">Coletado</p>
+          <p className="text-xs font-semibold">{item.codigo_etiqueta_ml ? 'Separado' : 'Coletado'}</p>
           <p className="whitespace-nowrap font-mono text-lg leading-7 tabular-nums"><strong>{formatarQuantidade(coletada)}</strong><span className="text-xs"> / {formatarQuantidade(confirmada)} {unidade}</span></p>
+          {item.qtd_conferida_zpl != null && <p className="text-xs">Conferido: <strong>{formatarQuantidade(Number(item.qtd_conferida_zpl))}</strong></p>}
         </div>
       </div>
       <div className="flex min-w-0 gap-3 px-3 py-3 sm:gap-4 sm:p-4">
@@ -275,9 +286,9 @@ function ProdutoAtual({ item, indice }: { item: ItemSeparacao; indice: number })
           <p className="text-xs font-medium text-muted-foreground">Item {indice} {item.modo_separacao === 'kit' ? '· Kit' : item.modo_separacao === 'medida' ? '· Por medida' : ''}</p>
           <h2 className="mt-0.5 text-base font-semibold leading-snug break-words sm:text-lg">{exibicaoItem(item)}</h2>
           {item.sku && <p className="mt-1 break-all font-mono text-xs text-muted-foreground">SKU {item.sku}</p>}
-          {(item.inventory_id || item.ean || item.mlb_id) && (
+          {(item.codigo_etiqueta_ml || item.inventory_id || item.ean || item.mlb_id) && (
             <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
-              {item.inventory_id ? `Etiqueta ${item.inventory_id}` : item.ean ? `EAN ${item.ean}` : item.mlb_id}
+              {item.codigo_etiqueta_ml ? `Etiqueta ML ${item.codigo_etiqueta_ml}` : item.inventory_id ? `Etiqueta ${item.inventory_id}` : item.ean ? `EAN ${item.ean}` : item.mlb_id}
             </p>
           )}
         </div>

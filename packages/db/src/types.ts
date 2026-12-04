@@ -24,6 +24,10 @@ export interface Empresas {
   id: Generated<string>;
   nome: Required<string>;
   slug: Required<string>;
+  razao_social: Nullable<string>;
+  cnpj: Nullable<string>;
+  logo_url: Nullable<string>;
+  ativo: WithDefault<boolean>;
   criado_em: Generated<Date>;
   atualizado_em: Generated<Date>;
 }
@@ -144,6 +148,11 @@ export interface RemessasFull {
   nf_data: Nullable<Date>;
   etiquetas_baixadas_em: Nullable<Date>;
   observacao: Nullable<string>;
+  zpl_original: Nullable<Buffer>;
+  zpl_nome: Nullable<string>;
+  zpl_hash: Nullable<string>;
+  zpl_envio_externo: Nullable<string>;
+  zpl_operacao: Nullable<string>;
   criado_em: Generated<Date>;
   atualizado_em: Generated<Date>;
 }
@@ -157,6 +166,9 @@ export interface RemessaItens {
   produto_id: Nullable<string>;
   titulo: Nullable<string>;
   ean: Nullable<string>;
+  codigo_etiqueta_ml: Nullable<string>;
+  descricao_etiqueta_ml: Nullable<string>;
+  qtd_conferida_zpl: Nullable<number>;
   qtd_solicitada: WithDefault<number>;
   qtd_confirmada: WithDefault<number>;
   qtd_coletada: WithDefault<number>;
@@ -164,6 +176,48 @@ export interface RemessaItens {
   status_item: WithDefault<string>;
   criado_em: Generated<Date>;
   atualizado_em: Generated<Date>;
+}
+
+export interface FullLeituras {
+  item_id: Required<string>;
+  operacao: Required<string>;
+  entrada: Required<Json>;
+  criado_em: Generated<Date>;
+}
+
+export interface ImpressorasFull {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  nome: Required<string>;
+  modo: Required<'rede' | 'windows'>;
+  destino: Required<string>;
+  token_hash: Required<string>;
+  ativa: WithDefault<boolean>;
+  padrao: WithDefault<boolean>;
+  agente_visto_em: Nullable<Date>;
+  criado_em: Generated<Date>;
+  atualizado_em: Generated<Date>;
+}
+
+export type StatusImpressaoFull = 'pendente' | 'despachando' | 'enviado' | 'falhou' | 'indeterminado';
+
+export interface ImpressoesFull {
+  id: Generated<string>;
+  empresa_id: Required<string>;
+  impressora_id: Required<string>;
+  remessa_id: Nullable<string>;
+  reimpressao_de: Nullable<string>;
+  solicitante_id: Nullable<string>;
+  operacao_id: Required<string>;
+  pedido_hash: Required<string>;
+  recebimento_id: Nullable<string>;
+  quantidade: Required<number>;
+  zpl: Required<string>;
+  status: WithDefault<StatusImpressaoFull>;
+  criado_em: Generated<Date>;
+  despachado_em: Nullable<Date>;
+  finalizado_em: Nullable<Date>;
+  erro: Nullable<string>;
 }
 
 export interface RemessaVolumes {
@@ -384,7 +438,10 @@ export interface DB {
   estoque_movimentos: EstoqueMovimentos;
   mlb_sku_map: MlbSkuMap;
   remessas_full: RemessasFull;
+  impressoras_full: ImpressorasFull;
+  impressoes_full: ImpressoesFull;
   remessa_itens: RemessaItens;
+  full_leituras: FullLeituras;
   remessa_volumes: RemessaVolumes;
   integracao_bling: IntegracaoBling;
   integracao_ml: IntegracaoMl;

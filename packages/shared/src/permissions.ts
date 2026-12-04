@@ -9,6 +9,8 @@ export const WMS_PERMISSIONS = [
 
 export type WmsPermission = (typeof WMS_PERMISSIONS)[number]['key'];
 
+export const EMPRESA_PAPEIS = ['admin', 'operador', 'financeiro', 'expedicao'] as const;
+
 export const PAPEL_LABELS: Record<string, string> = {
   admin: 'Administrador',
   operador: 'Operador',

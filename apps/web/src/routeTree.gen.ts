@@ -19,6 +19,8 @@ import { Route as AppProdutosRouteImport } from './routes/_app.produtos'
 import { Route as AppFullImportarRouteImport } from './routes/_app.full/importar'
 import { Route as AppFullIdRouteImport } from './routes/_app.full_.$id'
 import { Route as AppProdutosIdRouteImport } from './routes/_app.produtos_.$id'
+import { Route as AppSettingsEmpresasRouteImport } from './routes/_app.settings.empresas'
+import { Route as AppSettingsImpressorasRouteImport } from './routes/_app.settings.impressoras'
 import { Route as AppSettingsIntegracaoRouteImport } from './routes/_app.settings.integracao'
 import { Route as AppSettingsIntegracaoIdRouteImport } from './routes/_app.settings.integracao_.$id'
 
@@ -71,6 +73,16 @@ const AppProdutosIdRoute = AppProdutosIdRouteImport.update({
   path: '/produtos/$id',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSettingsEmpresasRoute = AppSettingsEmpresasRouteImport.update({
+  id: '/settings/empresas',
+  path: '/settings/empresas',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsImpressorasRoute = AppSettingsImpressorasRouteImport.update({
+  id: '/settings/impressoras',
+  path: '/settings/impressoras',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsIntegracaoRoute = AppSettingsIntegracaoRouteImport.update({
   id: '/settings/integracao',
   path: '/settings/integracao',
@@ -93,6 +105,8 @@ export interface FileRoutesByFullPath {
   '/full/importar': typeof AppFullImportarRoute
   '/full/$id': typeof AppFullIdRoute
   '/produtos/$id': typeof AppProdutosIdRoute
+  '/settings/empresas': typeof AppSettingsEmpresasRoute
+  '/settings/impressoras': typeof AppSettingsImpressorasRoute
   '/settings/integracao': typeof AppSettingsIntegracaoRoute
   '/settings/integracao/$id': typeof AppSettingsIntegracaoIdRoute
 }
@@ -107,6 +121,8 @@ export interface FileRoutesByTo {
   '/full/importar': typeof AppFullImportarRoute
   '/full/$id': typeof AppFullIdRoute
   '/produtos/$id': typeof AppProdutosIdRoute
+  '/settings/empresas': typeof AppSettingsEmpresasRoute
+  '/settings/impressoras': typeof AppSettingsImpressorasRoute
   '/settings/integracao': typeof AppSettingsIntegracaoRoute
   '/settings/integracao/$id': typeof AppSettingsIntegracaoIdRoute
 }
@@ -122,6 +138,8 @@ export interface FileRoutesById {
   '/_app/full/importar': typeof AppFullImportarRoute
   '/_app/full_/$id': typeof AppFullIdRoute
   '/_app/produtos_/$id': typeof AppProdutosIdRoute
+  '/_app/settings/empresas': typeof AppSettingsEmpresasRoute
+  '/_app/settings/impressoras': typeof AppSettingsImpressorasRoute
   '/_app/settings/integracao': typeof AppSettingsIntegracaoRoute
   '/_app/settings/integracao_/$id': typeof AppSettingsIntegracaoIdRoute
 }
@@ -138,6 +156,8 @@ export interface FileRouteTypes {
     | '/full/importar'
     | '/full/$id'
     | '/produtos/$id'
+    | '/settings/empresas'
+    | '/settings/impressoras'
     | '/settings/integracao'
     | '/settings/integracao/$id'
   fileRoutesByTo: FileRoutesByTo
@@ -152,6 +172,8 @@ export interface FileRouteTypes {
     | '/full/importar'
     | '/full/$id'
     | '/produtos/$id'
+    | '/settings/empresas'
+    | '/settings/impressoras'
     | '/settings/integracao'
     | '/settings/integracao/$id'
   id:
@@ -166,6 +188,8 @@ export interface FileRouteTypes {
     | '/_app/full/importar'
     | '/_app/full_/$id'
     | '/_app/produtos_/$id'
+    | '/_app/settings/empresas'
+    | '/_app/settings/impressoras'
     | '/_app/settings/integracao'
     | '/_app/settings/integracao_/$id'
   fileRoutesById: FileRoutesById
@@ -247,6 +271,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppProdutosIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/settings/empresas': {
+      id: '/_app/settings/empresas'
+      path: '/settings/empresas'
+      fullPath: '/settings/empresas'
+      preLoaderRoute: typeof AppSettingsEmpresasRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/settings/impressoras': {
+      id: '/_app/settings/impressoras'
+      path: '/settings/impressoras'
+      fullPath: '/settings/impressoras'
+      preLoaderRoute: typeof AppSettingsImpressorasRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/integracao': {
       id: '/_app/settings/integracao'
       path: '/settings/integracao'
@@ -283,6 +321,8 @@ interface AppRouteChildren {
   AppProdutosRoute: typeof AppProdutosRoute
   AppFullIdRoute: typeof AppFullIdRoute
   AppProdutosIdRoute: typeof AppProdutosIdRoute
+  AppSettingsEmpresasRoute: typeof AppSettingsEmpresasRoute
+  AppSettingsImpressorasRoute: typeof AppSettingsImpressorasRoute
   AppSettingsIntegracaoRoute: typeof AppSettingsIntegracaoRoute
   AppSettingsIntegracaoIdRoute: typeof AppSettingsIntegracaoIdRoute
 }
@@ -295,6 +335,8 @@ const AppRouteChildren: AppRouteChildren = {
   AppProdutosRoute: AppProdutosRoute,
   AppFullIdRoute: AppFullIdRoute,
   AppProdutosIdRoute: AppProdutosIdRoute,
+  AppSettingsEmpresasRoute: AppSettingsEmpresasRoute,
+  AppSettingsImpressorasRoute: AppSettingsImpressorasRoute,
   AppSettingsIntegracaoRoute: AppSettingsIntegracaoRoute,
   AppSettingsIntegracaoIdRoute: AppSettingsIntegracaoIdRoute,
 }

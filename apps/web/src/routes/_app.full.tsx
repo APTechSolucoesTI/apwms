@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { ChevronLeft, ChevronRight, Eye, Info, Search, Truck, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Plus, Search, Truck, X } from 'lucide-react';
 import { PageHeading } from '@/components/layout/page-heading';
 import { StatusBadge } from '@/components/common/status-badge';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { remessasFullQuery } from '@/lib/remessas-full';
+import { meQuery } from '@/lib/auth';
+import { FullImportWizard } from '@/components/full-import-wizard';
 
 export const Route = createFileRoute('/_app/full')({
   component: FullPage,
@@ -18,6 +20,8 @@ const pageSize = 10;
 const dataCurta = new Intl.DateTimeFormat('pt-BR');
 
 function FullPage() {
+  const [importar, setImportar] = useState(false);
+  const usuario = useQuery(meQuery);
   const [busca, setBusca] = useState('');
   const [termo, setTermo] = useState('');
   const [pagina, setPagina] = useState(1);
@@ -33,14 +37,9 @@ function FullPage() {
 
   return (
     <div className="mx-auto max-w-[90rem] space-y-5">
-      <PageHeading title="Remessas Full" description="Separe e acompanhe os envios de estoque para o Mercado Livre." />
-
-      <div className="flex items-start gap-3 rounded-md border border-info/20 bg-info-bg px-4 py-3 text-info-fg">
-        <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <p className="text-sm">
-          A sincronização automática aguarda um recurso oficial para consultar os envios planejados no Seller Center.
-        </p>
-      </div>
+      <PageHeading title="Remessas Full" description="Separe e acompanhe os envios de estoque para o Mercado Livre."
+        actions={usuario.data?.papel === 'admin' && !importar ? <Button onClick={() => setImportar(true)}><Plus className="size-4" /> Nova remessa</Button> : null} />
+      {importar && usuario.data?.papel === 'admin' && <FullImportWizard onClose={() => setImportar(false)} />}
 
       <Card>
         <CardHeader className="gap-3 border-b">

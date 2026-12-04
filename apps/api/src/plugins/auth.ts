@@ -25,11 +25,13 @@ export async function contextForSessionHash(
   const session = await db
     .selectFrom('sessoes')
     .innerJoin('usuarios', 'usuarios.id', 'sessoes.usuario_id')
+    .innerJoin('empresas', 'empresas.id', 'sessoes.empresa_id')
     .innerJoin('empresa_usuarios', (join) => join
       .onRef('empresa_usuarios.usuario_id', '=', 'sessoes.usuario_id')
       .onRef('empresa_usuarios.empresa_id', '=', 'sessoes.empresa_id'))
     .select(['empresa_usuarios.usuario_id', 'empresa_usuarios.papel', 'empresa_usuarios.empresa_id'])
     .where('usuarios.ativo', '=', true)
+    .where('empresas.ativo', '=', true)
     .where('sessoes.token_hash', '=', sessionHash)
     .where('sessoes.expires_at', '>', new Date())
     .executeTakeFirst();

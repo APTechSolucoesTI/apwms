@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ConfirmacaoColetor } from './confirmacao-coletor';
 import { codigoCorresponde, formatarQuantidade, lerMetragem, type ItemSeparacao, type RegistroSeparacao } from './separacao';
+import { iniciarAudioLeitura, tocarLeitura } from './som-leitura';
 
 export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
   item: ItemSeparacao;
@@ -19,6 +20,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
   const [digitacao, setDigitacao] = useState(false);
   const [erroLeitura, setErroLeitura] = useState('');
   const [etiquetaConferida, setEtiquetaConferida] = useState(false);
+  const [identificacao, setIdentificacao] = useState<Pick<RegistroSeparacao, 'codigo' | 'manual'>>({});
   const [leiturasKit, setLeiturasKit] = useState<Record<string, number>>({});
   const [metros, setMetros] = useState('');
   const [observacao, setObservacao] = useState('');
@@ -29,7 +31,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
   const medida = item.modo_separacao === 'medida';
   const esperada = Number(item.qtd_confirmada);
   const atual = Number(item.qtd_coletada);
-  const codigos = [item.inventory_id, item.ean, item.sku, item.mlb_id];
+  const codigos = item.codigo_etiqueta_ml ? [item.codigo_etiqueta_ml, item.ean, item.sku] : [item.inventory_id, item.ean, item.sku, item.mlb_id];
   const semCodigo = !codigos.some((valor) => valor?.trim());
   const componentes = item.componentes ?? [];
   const quantidadeZero = esperada === 0;
@@ -53,42 +55,50 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
     setErroLeitura('');
     if (!registro.ok) return;
     setEtiquetaConferida(false);
+    setIdentificacao({});
     setLeiturasKit({});
     setMetros('');
     setObservacao('');
     leitor.current?.focus({ preventScroll: true });
   }
 
-  function confirmarEtiqueta() {
+  function confirmarEtiqueta(prova: Pick<RegistroSeparacao, 'codigo' | 'manual'>) {
+    iniciarAudioLeitura();
     setErroLeitura('');
     if (medida || (kit && !quantidadeZero)) {
       setEtiquetaConferida(true);
+      setIdentificacao(prova);
       setCodigo('');
       return;
     }
-    void salvar({ ok: true, qtdColetada: quantidadeZero ? 0 : undefined });
+    void salvar({ ok: true, ...prova, qtdColetada: quantidadeZero ? 0 : undefined });
   }
 
   function ler(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!codigo.trim() || bloqueado) return;
+    iniciarAudioLeitura();
     if (verificarKit) {
       const candidatos = componentes.filter((componente) => codigoCorresponde(codigo, [componente.gtin, componente.sku]));
       const candidato = candidatos[0];
       if (candidatos.length !== 1 || !candidato || !Number.isInteger(candidato.quantidade)) {
         setErroLeitura('Não foi possível identificar o componente pelo código. Confira a lista e marque a quantidade após contar.');
+        tocarLeitura(false);
       } else if ((leiturasKit[candidato.id] ?? 0) >= candidato.quantidade) {
         setErroLeitura('Este componente já está completo. Confira os outros componentes.');
+        tocarLeitura(false);
       } else {
         setLeiturasKit((anterior) => ({ ...anterior, [candidato.id]: (anterior[candidato.id] ?? 0) + 1 }));
         setErroLeitura('');
+        tocarLeitura(true);
       }
       setCodigo('');
     } else if (codigoCorresponde(codigo, codigos)) {
       setCodigo('');
-      confirmarEtiqueta();
+      confirmarEtiqueta({ codigo: codigo.trim() });
     } else {
       setErroLeitura('A etiqueta não corresponde ao produto desta posição. Confira o item e leia novamente.');
+      tocarLeitura(false);
       setCodigo('');
     }
     leitor.current?.focus({ preventScroll: true });
@@ -106,7 +116,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
       setErroMedida('Informe o total coletado até agora. Para corrigir um valor anterior, registre a divergência ou desfaça a última confirmação.');
     } else {
       setErroMedida('');
-      void salvar({ ok: true, qtdColetada: valor, observacao: observacao.trim() || undefined });
+      void salvar({ ok: true, ...identificacao, qtdColetada: valor, observacao: observacao.trim() || undefined });
       return;
     }
     metrosInput.current?.focus();
@@ -144,6 +154,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
               <Input ref={leitor} id="codigo-coletor" value={codigo} autoComplete="off" autoCapitalize="off" spellCheck={false}
                 inputMode={digitacao ? 'text' : 'none'} enterKeyHint="done" readOnly={bloqueado} maxLength={120}
                 onChange={(event) => setCodigo(event.target.value)} onPointerDown={() => setDigitacao(true)}
+                onKeyDown={(event) => { if (event.key === 'Tab' && !event.shiftKey && codigo.trim() && !digitacao) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}
                 placeholder="Bipe ou toque para digitar" aria-invalid={Boolean(erroLeitura)}
                 aria-describedby={erroLeitura ? 'erro-leitura-coletor' : undefined}
                 className="h-12 pl-9 font-mono text-base placeholder:font-sans placeholder:text-xs sm:h-12" />
@@ -186,7 +197,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
             <p className="rounded-md bg-warning-bg px-3 py-2 text-sm text-warning-fg">Este kit está sem componentes cadastrados. Registre uma divergência para revisar o cadastro.</p>
           )}
           <Button type="button" className="min-h-11" disabled={bloqueado || !kitConferido}
-            onClick={() => void salvar({ ok: true })}>
+            onClick={() => void salvar({ ok: true, ...identificacao, componentes: leiturasKit })}>
             <Check className="size-4" aria-hidden="true" />Confirmar 1 kit
           </Button>
         </>
@@ -231,11 +242,11 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
         <ConfirmacaoColetor titulo={kit || medida ? 'Confirmar etiqueta manualmente' : 'Confirmar produto manualmente'}
           descricao={quantidadeZero ? 'Confirme que este item não exige nenhuma unidade nesta remessa.' : 'Compare a etiqueta ou o SKU com os dados do produto antes de confirmar.'}
           acao={quantidadeZero && !medida ? 'Confirmar sem unidades' : kit || medida ? 'Confirmar etiqueta' : atual === esperada ? 'Reconferir produto' : 'Confirmar 1 unidade'}
-          cancelar={() => setDialogo(null)} confirmar={() => { setDialogo(null); confirmarEtiqueta(); }}>
+          cancelar={() => setDialogo(null)} confirmar={() => { setDialogo(null); confirmarEtiqueta({ manual: true }); }}>
           {!semCodigo && !quantidadeZero && (
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-muted px-3 py-2 text-sm">
               {[
-                ['Etiqueta Full', item.inventory_id], ['EAN', item.ean], ['SKU', item.sku], ['MLB', item.mlb_id],
+                ['Etiqueta Full', item.codigo_etiqueta_ml ?? item.inventory_id], ['EAN', item.ean], ['SKU', item.sku], ['MLB', item.mlb_id],
               ].filter(([, valor]) => Boolean(valor)).map(([nome, valor]) => (
                 <div key={nome} className="contents">
                   <dt className="text-muted-foreground">{nome}</dt><dd className="font-mono break-all">{valor}</dd>

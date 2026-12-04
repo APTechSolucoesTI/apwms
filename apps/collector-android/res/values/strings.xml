@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WMS Nadel Coletor</string>
+    <string name="connection_error">Não foi possível abrir o coletor. Confira a conexão e tente novamente.</string>
+    <string name="secure_connection_error">Não foi possível estabelecer uma conexão segura com o WMS. Confira a rede e tente novamente.</string>
+    <string name="retry">Tentar novamente</string>
+    <style name="CollectorTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#1686A7</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#0D2B5E</item>
+        <item name="android:navigationBarColor">#0D2B5E</item>
+        <item name="android:windowBackground">#F7F8FA</item>
+    </style>
+</resources>

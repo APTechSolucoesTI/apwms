@@ -4,6 +4,11 @@ import { useQueryClient } from '@tanstack/react-query';
 
 let socket: Socket | null = null;
 
+export function encerrarSocket() {
+  socket?.disconnect();
+  socket = null;
+}
+
 /** Conexão Socket.IO compartilhada, autenticada pelo cookie de sessão. */
 export function useSocket(): Socket | null {
   const ref = useRef<Socket | null>(null);

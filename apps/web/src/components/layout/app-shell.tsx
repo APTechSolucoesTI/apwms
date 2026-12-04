@@ -1,13 +1,15 @@
 import { Link, Outlet, useNavigate, useLocation } from '@tanstack/react-router';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { api } from '@/lib/api';
+import { api, limparEmpresaDaPagina } from '@/lib/api';
+import { empresasAcessiveisQuery, meQuery, SESSAO_CANAL } from '@/lib/auth';
 import {
   ChevronRight, LayoutDashboard, Package, Warehouse, Truck, ScanLine,
-  Settings, LogOut, Menu, X, PanelLeftClose, PanelLeftOpen, Moon, Sun,
+  Settings, LogOut, Menu, X, PanelLeftClose, PanelLeftOpen, Moon, Sun, Building2, Printer,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useRealtimeInvalidation } from '@/hooks/use-realtime';
+import { encerrarSocket, useRealtimeInvalidation } from '@/hooks/use-realtime';
 import { BrandMark } from './brand-mark';
 import { useTheme } from './theme-provider';
 
@@ -18,12 +20,14 @@ const navigation = [
   { to: '/full', label: 'Remessas Full', icon: Truck },
   { to: '/coletor', label: 'Coletor', icon: ScanLine },
   { to: '/settings/integracao', label: 'Integrações', icon: Settings },
+  { to: '/settings/impressoras', label: 'Impressoras', icon: Printer, admin: true },
+  { to: '/settings/empresas', label: 'Empresas e usuários', icon: Building2, admin: true },
 ] as const;
 
-function Navigation({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
+function Navigation({ compact = false, admin = false, onNavigate }: { compact?: boolean; admin?: boolean; onNavigate?: () => void }) {
   return (
     <nav aria-label="Menu principal" className="grid gap-1">
-      {navigation.map(({ to, label, icon: Icon }) => (
+      {navigation.filter((item) => !('admin' in item) || admin).map(({ to, label, icon: Icon }) => (
         <Link
           key={to}
           to={to}
@@ -47,7 +51,14 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [trocandoEmpresa, setTrocandoEmpresa] = useState(false);
   const mobileToggle = useRef<HTMLButtonElement>(null);
+  const canalSessao = useRef<BroadcastChannel | null>(null);
+  const queryClient = useQueryClient();
+  const { data: me } = useQuery(meQuery);
+  const { data: empresas, isError: erroEmpresas, refetch: buscarEmpresas } = useQuery(empresasAcessiveisQuery);
+  const empresa = empresas?.find(({ id }) => id === me?.empresa_id);
+  const admin = me?.papel === 'admin';
   const navigate = useNavigate();
   const pathname = useLocation({ select: ({ pathname }) => pathname });
   const current = navigation.find(({ to }) => pathname === to || pathname.startsWith(`${to}/`));
@@ -58,10 +69,43 @@ export function AppShell() {
   const ThemeIcon = dark ? Sun : Moon;
   useRealtimeInvalidation();
 
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const canal = new BroadcastChannel(SESSAO_CANAL);
+    canalSessao.current = canal;
+    canal.onmessage = (event) => {
+      if (event.data !== 'empresa-alterada' && event.data !== 'logout') return;
+      encerrarSocket();
+      queryClient.clear();
+      window.location.replace(event.data === 'logout' ? '/login' : '/dashboard');
+    };
+    return () => { canalSessao.current = null; canal.close(); };
+  }, [queryClient]);
+
+  async function trocarEmpresa(empresaId: string) {
+    if (trocandoEmpresa || empresaId === me?.empresa_id) return;
+    setTrocandoEmpresa(true);
+    try {
+      await queryClient.cancelQueries();
+      await api('/auth/empresa', { method: 'POST', body: { empresaId } });
+      encerrarSocket();
+      queryClient.clear();
+      canalSessao.current?.postMessage('empresa-alterada');
+      window.location.replace(pathname === '/coletor' ? '/coletor' : '/dashboard');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Não foi possível trocar de empresa.');
+      setTrocandoEmpresa(false);
+    }
+  }
+
   async function signOut() {
     setSigningOut(true);
     try {
       await api('/auth/logout', { method: 'POST' });
+      encerrarSocket();
+      queryClient.clear();
+      limparEmpresaDaPagina();
+      canalSessao.current?.postMessage('logout');
       await navigate({ to: '/login', replace: true });
     } catch {
       toast.error('Não foi possível sair. Tente novamente.');
@@ -116,7 +160,7 @@ export function AppShell() {
         </Link>
         <div className="flex-1 overflow-y-auto px-3 py-4">
           {sidebarOpen && <p className="mb-2 px-3 text-xs font-semibold text-muted-foreground">Operação</p>}
-          <Navigation compact={!sidebarOpen} />
+          <Navigation compact={!sidebarOpen} admin={admin} />
         </div>
         <div className="border-t p-3">{signOutButton(!sidebarOpen)}</div>
       </aside>
@@ -154,7 +198,7 @@ export function AppShell() {
                   : <PanelLeftOpen className="size-4" aria-hidden="true" />}
               </Button>
               <BrandMark className="size-7 lg:hidden [&_svg]:size-4" />
-              <span className="font-semibold lg:text-muted-foreground">WMS Nadel</span>
+              <span className="hidden font-semibold sm:inline lg:text-muted-foreground">WMS Nadel</span>
               {current && (
                 <div className="hidden items-center gap-3 lg:flex">
                   <ChevronRight aria-hidden="true" className="size-4 text-muted-foreground" />
@@ -162,7 +206,26 @@ export function AppShell() {
                 </div>
               )}
             </div>
-            <Button
+            <div className="flex min-w-0 items-center gap-1 sm:gap-2">
+              {erroEmpresas ? (
+                <Button size="sm" variant="outline" onClick={() => void buscarEmpresas()}>Recarregar empresas</Button>
+              ) : (
+                <div className="flex min-w-0 max-w-[12rem] items-center gap-2 sm:max-w-64">
+                  {empresa?.logo_url && <img src={empresa.logo_url} alt="" referrerPolicy="no-referrer" className="hidden size-6 shrink-0 rounded object-contain sm:block" />}
+                  <label htmlFor="empresa-ativa" className="sr-only">Empresa ativa</label>
+                  <select
+                    id="empresa-ativa"
+                    value={empresa?.id ?? ''}
+                    disabled={!empresa || trocandoEmpresa || signingOut}
+                    onChange={(event) => void trocarEmpresa(event.currentTarget.value)}
+                    className="min-h-11 w-full min-w-0 truncate rounded-md border border-input bg-background px-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-focus lg:min-h-9"
+                  >
+                    {!empresa && <option value="">Carregando empresa…</option>}
+                    {empresas?.map(({ id, nome }) => <option key={id} value={id}>{nome}</option>)}
+                  </select>
+                </div>
+              )}
+              <Button
               type="button"
               variant="ghost"
               size="icon"
@@ -171,7 +234,8 @@ export function AppShell() {
               onClick={() => setTheme(dark ? 'light' : 'dark')}
             >
               <ThemeIcon className="size-4" aria-hidden="true" />
-            </Button>
+              </Button>
+            </div>
           </header>
           <div
             id="navegacao-mobile"
@@ -181,12 +245,12 @@ export function AppShell() {
               if (event.key === 'Escape') closeMobileMenu();
             }}
           >
-            <Navigation onNavigate={closeMobileMenu} />
+            <Navigation onNavigate={closeMobileMenu} admin={admin} />
             <div className="mt-3 border-t pt-2">{signOutButton()}</div>
           </div>
         </div>
         <main id="conteudo-principal" tabIndex={-1} className="min-w-0 flex-1 overflow-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
-          <Outlet />
+          {trocandoEmpresa ? <p role="status" className="text-sm text-muted-foreground">Trocando de empresa…</p> : <Outlet />}
         </main>
       </div>
     </div>

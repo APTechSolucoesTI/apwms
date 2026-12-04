@@ -29,7 +29,8 @@ function LoginPage() {
   async function onSubmit(values: z.infer<typeof schema>) {
     try {
       await api('/auth/login', { method: 'POST', body: values });
-      await navigate({ to: '/dashboard', replace: true });
+      const coletorAndroid = navigator.userAgent.includes('APWmsCollector/1.0');
+      await navigate({ to: coletorAndroid ? '/coletor' : '/dashboard', replace: true });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         form.setError('senha', { message: 'E-mail ou senha inválidos.' }, { shouldFocus: true });

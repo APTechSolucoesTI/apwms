@@ -6,7 +6,7 @@ import rateLimit from '@fastify/rate-limit';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
 import { readEnv, type ApiEnv } from './env.js';
-import { ApiError, type RequestContext } from './authz/context.js';
+import { ApiError, verificarEmpresaDaPagina, type RequestContext } from './authz/context.js';
 import { ZodError } from 'zod';
 import { createDb } from '@wms/db';
 import { Redis } from 'ioredis';
@@ -14,9 +14,12 @@ import { createQueues } from '@wms/db';
 import { registerBling } from './modules/bling.js';
 import { registerEstoque } from './modules/estoque.js';
 import { registerMl } from './modules/ml.js';
+import { registerFullImport } from './modules/full-import.js';
+import { registerFullPrinting } from './modules/full-print.js';
 import { registerWebhooks } from './modules/webhooks.js';
 import { registerSeparacao } from './modules/separacao.js';
 import { registerAuth } from './modules/auth.js';
+import { registerEmpresas } from './modules/empresas.js';
 import { registerStorage } from './modules/storage.js';
 import { contextForToken } from './plugins/auth.js';
 import { installSocket } from './plugins/socket.js';
@@ -64,6 +67,7 @@ export async function buildApp(config: ApiEnv = readEnv()) {
     const token = req.cookies?.wms_session;
     if (!token) return;
     const ctx = await contextForToken(db, token, req.ip, req.id);
+    if (req.routeOptions.url !== '/api/auth/login') verificarEmpresaDaPagina(ctx, req.headers['x-wms-empresa']);
     req.ctx = ctx;
   });
 
@@ -109,9 +113,12 @@ export async function buildApp(config: ApiEnv = readEnv()) {
   registerBling(app, r);
   registerEstoque(app, r.db);
   registerMl(app, r);
+  registerFullImport(app, r);
+  registerFullPrinting(app, r);
   registerWebhooks(app, r);
   registerSeparacao(app, r);
   registerAuth(app, r);
+  registerEmpresas(app, r);
   registerStorage(app, r);
 
   return { app, db, redis, resources: r, close: async () => { await redis.quit(); await queueResources.close(); } };

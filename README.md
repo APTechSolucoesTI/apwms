@@ -47,4 +47,4 @@ docs/
 ## Etapas
 
 - A recuperação cobre o controle de chamadas ao Bling, o catálogo, a separação e o endereçamento físico com BINS.
-- A entrada automática das remessas criadas no Seller Center depende da confirmação do recurso do Mercado Livre para o aplicativo brasileiro da Nadel. A validação operacional no coletor e a entrega do APK permanecem em aberto.
+- A preparação Full usa o arquivo oficial TXT/ZPL de etiquetas de produto. Consulte o [guia operacional](docs/OPERACAO-WMS-FULL.md) e a [instalação do coletor Android](apps/collector-android/README.md).

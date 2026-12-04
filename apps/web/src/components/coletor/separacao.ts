@@ -15,6 +15,8 @@ export type ItemSeparacao = {
   inventory_id: string | null;
   titulo: string | null;
   ean: string | null;
+  codigo_etiqueta_ml?: string | null;
+  qtd_conferida_zpl?: Quantidade | null;
   qtd_confirmada: Quantidade;
   qtd_coletada: Quantidade;
   bin: string | null;
@@ -27,8 +29,8 @@ export type ItemSeparacao = {
 };
 
 export type ProgressoItem = Pick<ItemSeparacao, 'id' | 'status_item' | 'qtd_confirmada' | 'qtd_coletada'>;
-export type AtualizacaoItem = Pick<ItemSeparacao, 'id' | 'status_item' | 'qtd_coletada' | 'atualizado_em'>;
-export type RegistroSeparacao = { ok: boolean; qtdColetada?: number; observacao?: string };
+export type AtualizacaoItem = Pick<ItemSeparacao, 'id' | 'status_item' | 'qtd_coletada' | 'qtd_conferida_zpl' | 'atualizado_em'>;
+export type RegistroSeparacao = { ok: boolean; qtdColetada?: number; observacao?: string; codigo?: string; manual?: boolean; componentes?: Record<string, number> };
 
 export const formatarQuantidade = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 6 }).format;
 

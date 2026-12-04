@@ -8,6 +8,17 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StatusBadge } from '@/components/common/status-badge';
 import { Badge } from '@/components/ui/badge';
+import { meQuery } from '@/lib/auth';
+import { FullPrintingPanel } from '@/components/full-printing-panel';
+
+type Quantidade = string | number | null;
+type DetalheRemessa = {
+  remessa: { id: string; id_remessa_ml: string; status_wms: string; destino_cd: string | null; data_agendamento_cd: string | null;
+    nf_numero: string | null; etiquetas_baixadas_em: string | null; zpl_nome: string | null; zpl_envio_externo: string | null };
+  itens: { id: string; sku: string | null; titulo: string | null; bin: string | null; status_item: string; qtd_coletada: Quantidade;
+    qtd_conferida_zpl: Quantidade; qtd_solicitada: Quantidade; qtd_confirmada: Quantidade; codigo_etiqueta_ml: string | null; descricao_etiqueta_ml: string | null }[];
+  volumes: { id: string; numero_volume: string; etiqueta_url: string | null; impresso_em: string | null }[];
+};
 
 export const Route = createFileRoute('/_app/full_/$id')({
   component: FullDetalhePage,
@@ -16,12 +27,13 @@ export const Route = createFileRoute('/_app/full_/$id')({
 function FullDetalhePage() {
   const { id } = useParams({ from: '/_app/full_/$id' });
   const queryClient = useQueryClient();
+  const usuario = useQuery(meQuery);
   const [nfNumero, setNfNumero] = useState('');
   const [erro, setErro] = useState<string | null>(null);
 
-  const { data, isPending } = useQuery({
+  const { data, isPending, error, refetch } = useQuery({
     queryKey: ['remessa', id],
-    queryFn: async () => api<any>(`/api/remessas-full/${id}`),
+    queryFn: ({ signal }) => api<DetalheRemessa>(`/api/remessas-full/${id}`, { signal }),
   });
 
   const invalidar = () => queryClient.invalidateQueries({ queryKey: ['remessa', id] });
@@ -36,7 +48,7 @@ function FullDetalhePage() {
       setErro(null);
       invalidar();
     },
-    onError: (e: any) => setErro(e?.message ?? 'A conferência final falhou.'),
+    onError: e => setErro(e.message),
   });
 
   const concluir = useMutation({
@@ -45,15 +57,15 @@ function FullDetalhePage() {
       setErro(null);
       invalidar();
     },
-    onError: (e: any) => setErro(e?.message ?? 'Não foi possível concluir a remessa.'),
+    onError: e => setErro(e.message),
   });
 
   if (isPending) return <div className="py-20 text-center">Carregando…</div>;
-  if (!data) return <div className="py-20 text-center">Remessa não encontrada.</div>;
+  if (!data) return <div role="alert" className="space-y-3 py-20 text-center"><p>{error?.message ?? 'Remessa não encontrada.'}</p><Button variant="outline" onClick={() => void refetch()}>Tentar novamente</Button></div>;
 
   const { remessa, itens, volumes } = data;
   const pendentes = (itens ?? []).filter(
-    (i: any) => Number(i.qtd_coletada ?? 0) < Number(i.qtd_confirmada ?? 0) || i.status_item === 'erro',
+    i => i.status_item !== 'conferido',
   ).length;
   const emSeparacao = remessa.status_wms === 'rascunho' || remessa.status_wms === 'separando';
   const conferida = remessa.status_wms === 'conferido';
@@ -67,11 +79,9 @@ function FullDetalhePage() {
         </Link>
         <div className="flex gap-2">
           {emSeparacao && (
-            <Button onClick={() => window.location.replace('/coletor')}>
-              Separar no coletor
-            </Button>
+            <Button asChild><Link to="/coletor" search={{ remessa: id, busca: undefined }}>Separar no coletor</Link></Button>
           )}
-          {conferida && (
+          {conferida && usuario.data?.papel === 'admin' && (
             <Button
               onClick={() => concluir.mutate()}
               disabled={concluir.isPending || !remessa.nf_numero}
@@ -91,10 +101,10 @@ function FullDetalhePage() {
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Card className="md:col-span-3">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              {remessa.id_remessa_ml}
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-semibold">Remessa {remessa.id_remessa_ml}</h1>
               <StatusBadge status={remessa.status_wms} />
-            </CardTitle>
+            </div>
           </CardHeader>
           <CardContent>
             <dl className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -111,8 +121,8 @@ function FullDetalhePage() {
                 <dd>{remessa.nf_numero || '—'}</dd>
               </div>
               <div className="flex flex-col gap-1">
-                <dt className="text-xs text-muted-foreground">Etiquetas baixadas</dt>
-                <dd>{remessa.etiquetas_baixadas_em ? new Date(remessa.etiquetas_baixadas_em).toLocaleString('pt-BR') : '—'}</dd>
+                <dt className="text-xs text-muted-foreground">Etiquetas</dt>
+                <dd>{remessa.zpl_nome ? 'ZPL oficial importado' : remessa.etiquetas_baixadas_em ? new Date(remessa.etiquetas_baixadas_em).toLocaleString('pt-BR') : '—'}</dd>
               </div>
             </dl>
 
@@ -157,21 +167,21 @@ function FullDetalhePage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {(itens ?? []).map((item: any) => (
+              {(itens ?? []).map(item => (
                 <div key={item.id} className="flex items-center justify-between gap-3">
                   <div className="flex-1">
                     <div className="text-xs font-medium">{item.sku || item.titulo || 'Item'}</div>
                     <div className="text-xs text-muted-foreground">{item.bin || 'sem bin'}</div>
                   </div>
                   <div className="text-right">
-                    <div className="text-xs">{Number(item.qtd_coletada ?? 0)} / {Number(item.qtd_confirmada ?? 0)}</div>
+                    <div className="text-xs">{Number(item.qtd_conferida_zpl ?? item.qtd_coletada ?? 0)} / {Number(item.qtd_confirmada ?? 0)}</div>
                     <Badge variant={item.status_item === 'conferido' ? 'success' : item.status_item === 'erro' ? 'danger' : 'neutral'}>{item.status_item}</Badge>
                   </div>
                 </div>
               ))}
               {concluida && (
                 <div className="pt-2 text-xs text-muted-foreground">
-                  Remessa concluída — estoque baixado no Bling.
+                  Remessa concluída no WMS. O financeiro usa a NF para registrar o estoque no Bling.
                 </div>
               )}
             </div>
@@ -183,27 +193,27 @@ function FullDetalhePage() {
         <CardHeader>
           <CardTitle>Itens da remessa</CardTitle>
         </CardHeader>
-        <CardContent>
-          <table className="w-full text-sm border-collapse">
+        <CardContent className="overflow-x-auto">
+          <table className="w-full min-w-[680px] text-sm border-collapse">
             <thead>
               <tr className="text-left text-xs text-muted-foreground border-b border-border">
                 <th className="pb-3">SKU</th>
                 <th className="pb-3">Título</th>
                 <th className="pb-3 text-center">Solicitado</th>
-                <th className="pb-3 text-center">Confirmado</th>
-                <th className="pb-3 text-center">Coletado</th>
+                <th className="pb-3 text-center">Separado</th>
+                <th className="pb-3 text-center">Conferido</th>
                 <th className="pb-3">Bin</th>
                 <th className="pb-3 text-center">Status</th>
               </tr>
             </thead>
             <tbody>
-              {(itens ?? []).map((item: any) => (
+              {(itens ?? []).map(item => (
                 <tr key={item.id} className="border-b border-border hover:bg-muted/50">
                   <td className="py-2 font-mono text-xs">{item.sku}</td>
-                  <td className="py-2">{item.titulo}</td>
+                  <td className="py-2">{item.titulo}{item.codigo_etiqueta_ml && <p className="font-mono text-xs text-muted-foreground">{item.codigo_etiqueta_ml}</p>}</td>
                   <td className="py-2 text-center">{Number(item.qtd_solicitada ?? 0)}</td>
-                  <td className="py-2 text-center">{Number(item.qtd_confirmada ?? 0)}</td>
                   <td className="py-2 text-center">{Number(item.qtd_coletada ?? 0)}</td>
+                  <td className="py-2 text-center">{Number(item.qtd_conferida_zpl ?? (item.status_item === 'conferido' ? item.qtd_coletada : 0))}</td>
                   <td className="py-2 font-mono text-xs">{item.bin || '—'}</td>
                   <td className="py-2 text-center"><Badge variant="outline">{item.status_item}</Badge></td>
                 </tr>
@@ -212,6 +222,8 @@ function FullDetalhePage() {
           </table>
         </CardContent>
       </Card>
+
+      {remessa.zpl_nome && <FullPrintingPanel remessaId={id} />}
 
       {volumes?.length > 0 ? (
         <Card>
@@ -228,7 +240,7 @@ function FullDetalhePage() {
                 </tr>
               </thead>
               <tbody>
-                {volumes.map((v: any) => (
+                {volumes.map(v => (
                   <tr key={v.id} className="border-b border-border">
                     <td className="py-2 font-mono text-xs">{v.numero_volume}</td>
                     <td className="py-2 text-right">
@@ -254,9 +266,9 @@ function FullDetalhePage() {
         </Card>
       ) : (
         <Card>
-          <CardHeader><CardTitle>Etiquetas e volumes</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Etiquetas de volumes</CardTitle></CardHeader>
           <CardContent className="text-sm text-muted-foreground">
-            As etiquetas da remessa ficam em Gestão de envios Full no Seller Center.
+            As etiquetas de volume são emitidas após a preparação dos volumes em Gestão de envios Full no Seller Center.
           </CardContent>
         </Card>
       )}

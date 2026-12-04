@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { verify } from '@node-rs/argon2';
 import { hashPassword } from '@wms/db';
-import { createSession, hashToken, sessionRoom } from '../plugins/auth.js';
-import { requireAuth, ApiError } from '../authz/context.js';
+import { createSession, hashToken, newToken, sessionRoom } from '../plugins/auth.js';
+import { requireAuth, forbidden, ApiError } from '../authz/context.js';
 import type { Resources } from './resources.js';
 
 const loginSchema = z.object({
@@ -33,8 +33,12 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
 
     const vinculo = await r.db
       .selectFrom('empresa_usuarios')
-      .select(['empresa_id', 'papel'])
+      .innerJoin('empresas', 'empresas.id', 'empresa_usuarios.empresa_id')
+      .select(['empresa_usuarios.empresa_id', 'empresa_usuarios.papel'])
       .where('usuario_id', '=', usuario.id)
+      .where('empresas.ativo', '=', true)
+      .orderBy((eb) => eb.case().when('empresas.slug', 'in', ['nadel', 'nadel-cnc']).then(0).else(1).end())
+      .orderBy('empresas.nome')
       .executeTakeFirst();
     if (!vinculo) throw new ApiError(409, 'no_empresa', 'Usuário sem empresa vinculada.');
 
@@ -62,5 +66,42 @@ export function registerAuth(app: FastifyInstance, r: Resources) {
       .where('id', '=', c.userId)
       .executeTakeFirstOrThrow();
     return { ...usuario, papel: c.papel, empresa_id: c.empresaId };
+  });
+
+  app.get('/api/auth/empresas', async (req, reply) => {
+    const c = requireAuth(req.ctx);
+    reply.header('Cache-Control', 'no-store');
+    return r.db.selectFrom('empresa_usuarios as vinculo')
+      .innerJoin('empresas as empresa', 'empresa.id', 'vinculo.empresa_id')
+      .select(['empresa.id', 'empresa.nome', 'empresa.slug', 'empresa.logo_url', 'vinculo.papel'])
+      .where('vinculo.usuario_id', '=', c.userId)
+      .where('empresa.ativo', '=', true)
+      .orderBy('empresa.nome').execute();
+  });
+
+  app.post('/api/auth/empresa', async (req, reply) => {
+    const c = requireAuth(req.ctx);
+    const { empresaId } = z.object({ empresaId: z.uuid() }).parse(req.body);
+    const token = newToken();
+    const trocada = await r.db.transaction().execute(async (trx) => {
+      const vinculo = await trx.selectFrom('empresa_usuarios as vinculo')
+        .innerJoin('empresas as empresa', 'empresa.id', 'vinculo.empresa_id')
+        .select(['empresa.id', 'empresa.nome', 'empresa.slug', 'empresa.logo_url', 'vinculo.papel'])
+        .where('vinculo.usuario_id', '=', c.userId)
+        .where('vinculo.empresa_id', '=', empresaId)
+        .where('empresa.ativo', '=', true).executeTakeFirst();
+      if (!vinculo) throw forbidden();
+      const anterior = await trx.deleteFrom('sessoes').where('token_hash', '=', c.sessionHash)
+        .where('usuario_id', '=', c.userId).where('expires_at', '>', new Date())
+        .returning('expires_at').executeTakeFirst();
+      if (!anterior) throw new ApiError(401, 'unauthenticated', 'Atualize a página para continuar.');
+      await trx.insertInto('sessoes').values({
+        usuario_id: c.userId, token_hash: hashToken(token), empresa_id: empresaId, expires_at: anterior.expires_at,
+      }).execute();
+      return { vinculo, expiresAt: anterior.expires_at };
+    });
+    r.io.in(sessionRoom(c.sessionHash)).disconnectSockets(true);
+    return reply.header('Cache-Control', 'no-store')
+      .setCookie('wms_session', token, { ...cookieOptions, expires: trocada.expiresAt }).send(trocada.vinculo);
   });
 }

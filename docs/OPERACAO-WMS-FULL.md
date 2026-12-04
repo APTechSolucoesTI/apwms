@@ -1,26 +1,30 @@
 # WMS Nadel — Operação do fluxo Full
 
-O fluxograma S4-F1 orienta a preparação de estoque para o Centro de Distribuição do Mercado Livre. Felipe cria a remessa de abastecimento no Seller Center. O objetivo é que o WMS receba automaticamente essa remessa e seus itens antes da separação.
+O fluxograma S4-F1 orienta a preparação de estoque para o Centro de Distribuição do Mercado Livre. Crie o abastecimento no Seller Center e use o arquivo oficial de etiquetas de produto para abrir a mesma remessa no WMS.
 
-## Situação do Full
+## Importação e impressão
 
-A entrada automática está pendente da identificação do recurso oficial disponível ao aplicativo da Nadel. As notificações de operações do Full informam, entre outros eventos, a recepção de estoque. O WMS registra essas notificações separadamente das remessas internas. Considere o fluxo completo pronto depois de observar uma remessa real criada no Seller Center chegar ao WMS antes da coleta. [Diagnóstico do Full](AUDITORIA-NADEL.md)
+O administrador seleciona a empresa e abre **Remessas Full → Nova remessa**. Anexe o TXT ou ZPL original de etiquetas de produto. A prévia usa o SKU para localizar o produto no catálogo da empresa e apresenta a quantidade do comando `^PQ`, o código da etiqueta e os endereços. Divergências de catálogo, composição ou saldo físico impedem a confirmação. A importação conserva os bytes do arquivo. Se houver outra remessa com o mesmo arquivo ou número de envio, a criação de uma nova exige confirmação e justificativa registrada na auditoria.
 
-As remessas já registradas permanecem disponíveis. As etiquetas oficiais de preparação e volume vêm do Seller Center. Os arquivos históricos registrados no WMS são acessíveis aos membros da empresa responsável pela remessa.
+O detalhe da remessa permite selecionar etiquetas de produto para enviar à impressora da empresa e baixar o arquivo original. As etiquetas de volume continuam disponíveis no Seller Center quando a preparação dos volumes é concluída. As notificações do Mercado Livre continuam registrando operações de estoque, como recepção no CD. [Diagnóstico do Full](AUDITORIA-NADEL.md)
 
 ## Processo operacional
 
-1. Felipe cria o envio de abastecimento no Seller Center.
-2. O operador segue a lista de separação do WMS quando a remessa estiver disponível.
-3. Registre as divergências e corrija as quantidades antes de liberar a conferência. O WMS verifica quantidades e registra as alterações no backend.
+1. Felipe cria o envio de abastecimento no Seller Center e importa o arquivo de etiquetas de produto no WMS.
+2. O operador abre a remessa no coletor, segue o endereço e registra primeiro as unidades separadas e depois as conferidas.
+3. Registre as divergências e corrija as quantidades antes de finalizar. O WMS valida a etiqueta, a quantidade e o estágio da leitura no servidor.
 4. Após a conferência, registre a referência da NF emitida no Full para concluir a etapa operacional.
 5. Prepare e identifique os volumes seguindo o fluxograma S4-F1. Entregue a NF ao financeiro, que lança o estoque conforme o procedimento da Nadel.
 
 ### Coletor
 
-Abra **Coletor**, selecione a remessa e siga o endereço exibido. Use o leitor no modo teclado, ou digite o código e confirme. O coletor mantém o item aberto enquanto houver quantidade pendente. Kits pedem a conferência de cada componente. Itens por medida aceitam vírgula decimal e registram a observação junto da conferência.
+Abra **Coletor**, confira a empresa ativa no cabeçalho e selecione a remessa. Use o leitor no modo teclado com sufixo Enter ou Tab. A tela distingue o código da etiqueta Full, o SKU e o EAN. Kits pedem a conferência de cada componente. Quantidades do ZPL representam unidades comerciais do anúncio. Remessas históricas por medida continuam aceitando vírgula decimal.
 
-Use **Pausar** para retornar à fila. A próxima abertura carrega as quantidades registradas. Ao perder a resposta de uma gravação, consulte o progresso antes de repetir a leitura.
+Use **Pausar** para retornar à fila. A próxima abertura carrega as quantidades registradas. A repetição da mesma requisição mantém a leitura original, enquanto uma nova leitura legítima do mesmo código conta outra unidade. O coletor permite registrar a NF e o administrador da empresa pode concluir a remessa.
+
+## Empresas
+
+O seletor no cabeçalho mostra apenas empresas ativas vinculadas ao usuário. Administradores gerenciam empresas, usuários e papéis em **Configurações → Empresas**. A migração mantém o tenant original da Nadel CNC e cadastra ND Pneumática e Nadel Ferramentas para configuração independente. Cada empresa tem seu catálogo, seus endereços, suas credenciais e suas impressoras.
 
 ## Catálogo e estoque físico
 
@@ -53,4 +57,4 @@ O WMS trata criação, alteração e exclusão de produtos, os três eventos de 
 
 ## Validação e publicação
 
-Use PostgreSQL e Redis isolados para testar assinatura, repetição de eventos, retomada, saldos e concorrência. Antes de publicar o fluxo completo, confirme a entrada automática de uma remessa e valide a leitura no coletor físico. Consulte a configuração do Dokploy no [README](../README.md).
+Use PostgreSQL e Redis isolados para testar importação, assinatura, repetição de eventos, retomada, saldos e concorrência. Valide a impressão em uma Zebra de teste e a leitura no coletor físico antes de usar os equipamentos na operação diária. Consulte a configuração do Dokploy no [README](../README.md).

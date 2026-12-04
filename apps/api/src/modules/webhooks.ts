@@ -84,7 +84,7 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
         date: notification.sent ?? null,
         payload: { resource: notification.resource },
         erro: 'Notificação recebida. Operação ainda não reconciliada com a API do Mercado Livre.',
-      }).onConflict((oc) => oc.columns(['provedor', 'event_id']).doNothing()).execute();
+      }).onConflict((oc) => oc.columns(['empresa_id', 'provedor', 'event_id']).doNothing()).execute();
       return reply.code(200).send({ ok: true, received: true });
     }
 
@@ -131,7 +131,7 @@ export function registerWebhooks(app: FastifyInstance, r: Resources) {
       event: envelope.event,
       date: envelope.date,
       payload: envelope.data,
-    }).onConflict((oc) => oc.columns(['provedor', 'event_id']).doNothing())
+    }).onConflict((oc) => oc.columns(['empresa_id', 'provedor', 'event_id']).doNothing())
       .returning('id').executeTakeFirst();
 
     const receipt = inserted ?? await r.db.updateTable('webhook_events')

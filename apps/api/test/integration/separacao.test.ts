@@ -34,7 +34,7 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     isolated.searchParams.set('options', '-csearch_path=' + schema);
     db = createDb(isolated.toString());
 
-    const migrations = ['0001_base.sql', '0002_wms_full.sql'];
+    const migrations = ['0001_base.sql', '0002_wms_full.sql', '0022_full_importacao_zpl.sql'];
     for (const file of migrations) {
       const path = new URL('../../../../packages/db/migrations/' + file, import.meta.url);
       await sql.raw(await readFile(path, 'utf8')).execute(db);
