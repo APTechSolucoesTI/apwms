@@ -807,7 +807,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     }
     await trx
       .updateTable('produtos')
-      .set({ localizacao_wms: identificacao, atualizado_em: agora })
+      .set({ localizacao_wms: identificacao, localizacao_wms_assumida: true, atualizado_em: agora })
       .where('empresa_id', '=', empresaId)
       .where('id', '=', produtoId)
       .execute();

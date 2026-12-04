@@ -99,6 +99,7 @@ export interface Produtos {
   descricao_complementar: Nullable<string>;
   localizacao_bling: Nullable<string>;
   localizacao_bling_ignorada: Nullable<string>;
+  localizacao_wms_assumida: WithDefault<boolean>;
   localizacao_wms: Nullable<string>;
   modo_separacao: WithDefault<string>;
   orientacao_medida: Nullable<string>;

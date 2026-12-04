@@ -68,6 +68,16 @@ it.skipIf(!url)('migra todas as referências existentes sem replicar saldos ou m
     await sql`select sincronizar_localizacao_bling(${a.empresa}::uuid, ${primeiro.id}::uuid)`.execute(db);
     await sql`select sincronizar_localizacao_bling(${b.empresa}::uuid, ${terceiro.id}::uuid)`.execute(db);
     expect(await vinculos()).toEqual(resultado);
+
+    await sql.raw(await readFile(new URL('0025_wms_fonte_localizacao.sql', migrations), 'utf8')).execute(db);
+    const produtosSobControleWms = await db.selectFrom('produtos').select('id')
+      .where('empresa_id', 'in', [a.empresa, b.empresa]).where('localizacao_wms_assumida', '=', true).execute();
+    expect(new Set(produtosSobControleWms.map(produto => produto.id)))
+      .toEqual(new Set(resultado.map(linha => linha.produto_id)));
+
+    await db.updateTable('produtos').set({ localizacao_bling: 'Outro endereço' }).where('id', '=', segundo.id).execute();
+    await sql`select sincronizar_localizacao_bling(${a.empresa}::uuid, ${segundo.id}::uuid)`.execute(db);
+    expect(await vinculos()).toEqual(resultado);
   } finally {
     await db.destroy();
     await sql`drop schema if exists ${sql.id(schema)} cascade`.execute(admin);

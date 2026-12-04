@@ -132,11 +132,11 @@ describe.skipIf(!database || !redis)('recebimento Bling com PostgreSQL e BullMQ'
     expect(await db.selectFrom('webhook_events').select('id').where('event_id', '=', eventId).executeTakeFirst()).toBeUndefined();
   });
 
-  it('entrega o payload oficial de produto pelo Fastify e BullMQ e espera o retry de HTTP 429', async () => {
+  it('cadastra um produto pelo webhook product.created mesmo após um HTTP 429', async () => {
     const eventId = '01945027-150e-72b4-e7cf-4943a042cd9c';
     const produtoId = 12345678;
     const payload = JSON.stringify({
-      eventId, companyId, version: 'v1', event: 'product.updated', date: '2025-01-10T12:18:46Z',
+      eventId, companyId, version: 'v1', event: 'product.created', date: '2025-01-10T12:18:46Z',
       data: { id: produtoId, nome: 'Nome de um evento antigo', codigo: 'COD-4587', tipo: 'P', situacao: 'A', formato: 'S' },
     });
     const assinatura = 'sha256=' + createHmac('sha256', segredo).update(payload).digest('hex');

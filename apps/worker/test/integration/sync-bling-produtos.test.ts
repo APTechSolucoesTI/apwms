@@ -215,7 +215,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       integracaoId,
     );
     expect(await posicoes()).toEqual([
-      { localizacao: '19B', origem: 'bling', principal: false },
+      { localizacao: '14A', origem: 'bling', principal: false },
       { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
     ]);
     expect(
@@ -231,7 +231,10 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       await banco.selectFrom('produtos').select(['localizacao_bling', 'localizacao_wms'])
         .where('id', '=', produto.id).executeTakeFirstOrThrow(),
     ).toEqual({ localizacao_bling: null, localizacao_wms: 'BIN-WMS' });
-    expect(await posicoes()).toEqual([{ localizacao: 'BIN-WMS', origem: 'wms', principal: true }]);
+    expect(await posicoes()).toEqual([
+      { localizacao: '14A', origem: 'bling', principal: false },
+      { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
+    ]);
     expect(erros).toEqual([]);
   });
 
@@ -516,10 +519,9 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
         .select(['localizacao', 'origem', 'principal'])
         .where('produto_id', '=', id)
         .execute(),
-    ).toEqual(expect.arrayContaining([
-      { localizacao: '14A', origem: 'bling', principal: false },
+    ).toEqual([
       { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
-    ]));
+    ]);
 
     await banco.deleteFrom('produto_localizacoes').where('produto_id', '=', id).execute();
     await banco
@@ -539,7 +541,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     ).toEqual([]);
   });
 
-  it('reusa etiquetas por empresa, preserva saldos e recupera a autovinculação quando o endereço muda', async () => {
+  it('reusa etiquetas por empresa e nunca recria uma posição removida enquanto o Bling segue atualizando', async () => {
     const { empresaId, integracaoId } = await novaConexao();
     const outra = await novaConexao();
     async function local(empresa: string) {
@@ -571,15 +573,15 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       .where('produto_id', '=', produto.id).execute();
     await importador(44, 'C-01');
     const alteradas = await posicoes();
-    expect( alteradas.filter(posicao => Number(posicao.quantidade) === 10) ).toHaveLength(1);
-    expect(alteradas.find(posicao => posicao.localizacao === 'C-01')).toMatchObject({ quantidade: '0', quantidade_validada: false });
-    await banco.deleteFrom('produto_localizacoes').where('produto_id', '=', produto.id).where('localizacao', '=', 'C-01').execute();
-    await banco.updateTable('produtos').set({ localizacao_bling_ignorada: 'C-01' }).where('id', '=', produto.id).execute();
+    expect(alteradas.filter(posicao => Number(posicao.quantidade) === 10)).toHaveLength(1);
+    expect(alteradas).toHaveLength(2);
+    await banco.deleteFrom('produto_localizacoes').where('produto_id', '=', produto.id).execute();
+    await banco.updateTable('produtos').set({ localizacao_wms: null }).where('id', '=', produto.id).execute();
     await importador(44, 'c-01');
     expect((await posicoes()).some(posicao => posicao.localizacao === 'C-01')).toBe(false);
     await importador(44, 'D-01');
     await importador(44, 'C-01');
-    expect((await posicoes()).some(posicao => posicao.localizacao === 'C-01')).toBe(true);
+    expect(await posicoes()).toHaveLength(1);
     expect((await posicoes()).some(posicao => posicao.localizacao === 'D-01')).toBe(false);
   });
 
