@@ -184,6 +184,7 @@ export function PainelLeitura({ item, ocupado, indisponivel, registrar }: {
                       <span className="min-w-0 flex-1 break-words">
                         <span className="block text-sm font-medium">{componente.nome || componente.sku || 'Componente'}</span>
                         {componente.sku && componente.nome && <span className="block font-mono text-xs text-muted-foreground">{componente.sku}</span>}
+                        {!!componente.localizacoes?.length && <span className="block text-xs text-muted-foreground">{componente.localizacoes.map(localizacao => localizacao.etiqueta).join(' · ')}</span>}
                       </span>
                       <span className="shrink-0 text-right font-mono text-xs" role="status" aria-label={`${formatarQuantidade(lidos)} de ${formatarQuantidade(componente.quantidade)} conferidos`}>
                         {formatarQuantidade(lidos)} / {formatarQuantidade(componente.quantidade)}

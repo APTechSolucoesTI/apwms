@@ -125,7 +125,7 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
       : [];
     const porProduto = new Map(produtos.map((p) => [p.id, p]));
 
-    const kits = produtos.filter((p) => p.formato === 'E');
+    const kits = produtos.filter((p) => p.formato === 'E' || p.modo_separacao === 'kit');
     const composicoes = kits.length
       ? await r.db
           .selectFrom('produto_composicoes')
@@ -149,20 +149,42 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
           .execute()
       : [];
     const filhosPorId = new Map(filhos.map((f) => [f.id, f]));
+    const catalogoIds = [...new Set([...produtos, ...filhos].map(p => p.id))];
+    const posicoes = catalogoIds.length ? await r.db.selectFrom('produto_localizacoes as p')
+      .leftJoin('estoque_bins as b', join => join.onRef('b.id', '=', 'p.bin_id').onRef('b.empresa_id', '=', 'p.empresa_id'))
+      .leftJoin('estoque_locais as l', join => join.onRef('l.id', '=', 'b.local_id').onRef('l.empresa_id', '=', 'b.empresa_id'))
+      .select(['p.produto_id', 'p.localizacao', 'p.quantidade', 'p.quantidade_reservada', 'p.quantidade_validada', 'b.etiqueta', 'b.codigo', 'b.ordem_coleta'])
+      .where('p.empresa_id', '=', c.empresaId).where('p.produto_id', 'in', catalogoIds)
+      .where(eb => eb.or([eb('p.bin_id', 'is', null), eb.and([eb('b.ativo', '=', true), eb('l.ativo', '=', true)])]))
+      .orderBy('b.ordem_coleta', 'asc').orderBy('p.principal', 'desc').orderBy('p.localizacao', 'asc').execute() : [];
+    type Endereco = { etiqueta: string; disponivel: number | null; ordem_coleta: number | null };
+    const porEndereco = new Map<string, Endereco[]>();
+    for (const posicao of posicoes) {
+      const lista = porEndereco.get(posicao.produto_id) ?? [];
+      lista.push({ etiqueta: posicao.etiqueta ?? posicao.codigo ?? posicao.localizacao,
+        disponivel: posicao.quantidade_validada ? Math.max(0, Number(posicao.quantidade) - Number(posicao.quantidade_reservada)) : null,
+        ordem_coleta: posicao.ordem_coleta });
+      porEndereco.set(posicao.produto_id, lista);
+    }
 
-    const enriquecidos = await Promise.all(
-      itens.map(async (item) => {
+    const enriquecidos = itens.map(item => {
         const produto = item.produto_id ? porProduto.get(item.produto_id) : undefined;
         const componentes = (item.produto_id ? componentesPorPai.get(item.produto_id) : undefined)?.map((c) => ({
           id: c.componente_id,
           sku: filhosPorId.get(c.componente_id)?.codigo ?? null,
           nome: filhosPorId.get(c.componente_id)?.nome ?? null,
           gtin: filhosPorId.get(c.componente_id)?.gtin ?? null,
+          localizacoes: porEndereco.get(c.componente_id) ?? [],
           quantidade: Number(c.quantidade ?? 0),
           conferido: false,
         }));
+        const localizacoes = componentes?.length ? [...new Map(componentes.flatMap(c => c.localizacoes)
+          .map(endereco => [endereco.etiqueta, { ...endereco, disponivel: null }])).values()]
+          .sort((a, b) => (a.ordem_coleta ?? Infinity) - (b.ordem_coleta ?? Infinity) || a.etiqueta.localeCompare(b.etiqueta, 'pt-BR'))
+          : (porEndereco.get(item.produto_id ?? '') ?? []);
         return {
           ...item,
+          localizacoes,
           ean: item.ean || produto?.gtin || null,
           imagem_url: produto?.imagem_url ?? null,
           formato: produto?.formato ?? null,
@@ -171,8 +193,8 @@ export function registerSeparacao(app: FastifyInstance, r: Resources) {
           orientacao_medida: produto?.orientacao_medida ?? null,
           componentes,
         };
-      }),
-    );
+      }).sort((a, b) => (a.localizacoes[0]?.ordem_coleta ?? Infinity) - (b.localizacoes[0]?.ordem_coleta ?? Infinity)
+        || (a.localizacoes[0]?.etiqueta ?? a.bin ?? '').localeCompare(b.localizacoes[0]?.etiqueta ?? b.bin ?? '', 'pt-BR', { numeric: true }));
 
     return { itens: enriquecidos };
   });

@@ -98,6 +98,7 @@ export interface Produtos {
   descricao_curta: Nullable<string>;
   descricao_complementar: Nullable<string>;
   localizacao_bling: Nullable<string>;
+  localizacao_bling_ignorada: Nullable<string>;
   localizacao_wms: Nullable<string>;
   modo_separacao: WithDefault<string>;
   orientacao_medida: Nullable<string>;
@@ -266,6 +267,7 @@ export interface IntegracaoMl {
 export interface ProdutoLocalizacoes {
   id: Generated<string>;
   bin_id: Nullable<string>;
+  bling_referencia: Nullable<string>;
   quantidade_validada: WithDefault<boolean>;
   empresa_id: Required<string>;
   produto_id: Required<string>;

@@ -234,7 +234,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
                       <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted font-mono text-xs text-foreground">
                         {estaConferido(linha) ? <Check aria-label="Conferido" className="size-4 text-success-fg" /> : indice + 1}
                       </span>
-                      <span className="min-w-0 flex-1 break-words"><span className="block text-sm font-medium">{exibicaoItem(linha)}</span><span className="font-mono text-xs text-muted-foreground">{linha.bin || 'Sem endereço'}</span></span>
+                      <span className="min-w-0 flex-1 break-words"><span className="block text-sm font-medium">{exibicaoItem(linha)}</span><span className="font-mono text-xs text-muted-foreground">{linha.localizacoes?.[0]?.etiqueta || linha.bin || 'Sem localização'}</span></span>
                       {linha.status_item === 'erro' && <Badge variant="danger">Divergência</Badge>}
                       {item?.id === linha.id && <Badge variant="outline">Atual</Badge>}
                     </button>
@@ -262,14 +262,22 @@ function ProdutoAtual({ item, indice }: { item: ItemSeparacao; indice: number })
   const unidade = item.modo_separacao === 'medida' ? 'm' : item.modo_separacao === 'kit' ? 'kit' : 'un.';
   const confirmada = Number(item.qtd_confirmada);
   const coletada = Number(item.qtd_coletada);
+  const localizacoes = item.localizacoes ?? [];
   return (
     <Card className="gap-0 overflow-hidden p-0">
       <div className="grid grid-cols-[1fr_auto] items-start border-b bg-navigation-active text-navigation-active-foreground">
         <div className="flex min-w-0 items-start gap-2 px-3 py-3 sm:px-4">
           <MapPin className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <div className="min-w-0">
-            <p className="text-xs font-semibold">Endereço de coleta</p>
-            <p className={item.bin ? 'break-all font-mono text-xl font-bold leading-7' : 'text-sm font-medium leading-7'}>{item.bin || 'Sem endereço'}</p>
+            <p className="text-xs font-semibold">{localizacoes.length > 1 ? 'Localizações de coleta' : 'Localização de coleta'}</p>
+            {localizacoes.length ? (
+              <ul aria-label="Localizações em ordem de coleta" className="space-y-1">
+                {localizacoes.map(({ etiqueta, disponivel }, index) => <li key={etiqueta} className="flex flex-wrap items-baseline gap-x-2">
+                  <span className={`break-all font-mono font-semibold ${index === 0 ? 'text-xl leading-7' : 'text-sm'}`}>{etiqueta}</span>
+                  {localizacoes.length > 1 && <span className="text-xs tabular-nums">{disponivel == null ? 'Saldo a conferir' : `${formatarQuantidade(disponivel)} disponível`}</span>}
+                </li>)}
+              </ul>
+            ) : <p className={item.bin ? 'break-all font-mono text-xl font-bold leading-7' : 'text-sm font-medium leading-7'}>{item.bin || 'Sem localização'}</p>}
           </div>
         </div>
         <div className="border-l border-current/15 px-3 py-3 text-right sm:px-4">

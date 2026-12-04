@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createDb, migrate } from '@wms/db';
+import { createDb, migrate, sql } from '@wms/db';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError, type RequestContext } from '../../src/authz/context.js';
@@ -82,6 +82,29 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
     expect(reservados.json()).toMatchObject({ total: 1, items: [{ id: p.id }] });
   });
 
+  it('cadastra pela etiqueta, lista vínculos e distingue produtos sem localização por empresa', async () => {
+    const local = await db.insertInto('estoque_locais').values({ empresa_id: empresa, nome: 'Galpão etiquetas', tipo: 'Galpão' })
+      .returning('id').executeTakeFirstOrThrow();
+    const produto = await db.insertInto('produtos').values({ empresa_id: empresa, codigo: 'SKU-X-01', nome: 'Produto para consulta' })
+      .returning('id').executeTakeFirstOrThrow();
+    const payload = { local_id: local.id, etiqueta: 'E-013', ordem_coleta: 7, capacidade: 16 };
+    const created = await app.inject({ method: 'POST', url: '/api/estoque/bins', payload });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = created.json().bin.id;
+    expect(await app.inject({ method: 'POST', url: '/api/estoque/bins', payload: { ...payload, etiqueta: 'e-013' } }))
+      .toHaveProperty('statusCode', 409);
+    const faltantes = '/api/estoque/produtos-sem-localizacao?search=SKU-X-01';
+    expect((await app.inject(faltantes)).json()).toMatchObject({ total: 1, produtos: [{ id: produto.id }] });
+    const vinculo = await app.inject({ method: 'POST', url: '/api/produtos/' + produto.id + '/localizacoes', payload: { bin_id: id } });
+    expect(vinculo.statusCode, vinculo.body).toBe(200);
+    const itens = `/api/estoque/bins/${id}/produtos`;
+    expect((await app.inject(itens)).json()).toMatchObject({ total: 1, produtos: [{ id: produto.id, posicao_id: vinculo.json().id, quantidade_validada: false }] });
+    expect((await app.inject('/api/estoque/bins?search=E-013')).json()).toMatchObject({ bins: [{ id, total_produtos: 1 }] });
+    expect((await app.inject(faltantes)).json()).toMatchObject({ total: 0 });
+    expect((await app.inject({ url: itens, headers: { 'x-outra': '1' } })).statusCode).toBe(404);
+    expect((await app.inject({ url: faltantes, headers: { 'x-outra': '1' } })).json()).toMatchObject({ total: 0 });
+  });
+
   it('lista apenas o produto conectado e preserva a consulta da cópia anterior', async () => {
     const conexao = await db.insertInto('integracao_bling').values({
       empresa_id: empresa, client_id: 'catalogo-test', nome: 'Catálogo atual',
@@ -101,5 +124,27 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
     expect(legado.statusCode, legado.body).toBe(200);
     expect(legado.json()).toMatchObject({ total: 1, items: [{ id: anterior.id }] });
     expect((await app.inject('/api/produtos/' + anterior.id)).statusCode).toBe(200);
+  });
+
+  it('preserva o saldo por localização, protege troca com estoque e respeita a remoção manual de vínculo automático', async () => {
+    const integracao = await db.insertInto('integracao_bling').values({ empresa_id: empresa, client_id: 'enderecos-continuos', nome: 'Endereços contínuos' })
+      .returning('id').executeTakeFirstOrThrow();
+    const produto = await db.insertInto('produtos').values({ empresa_id: empresa, integracao_id: integracao.id, id_bling: 12047, codigo: 'V-123', nome: 'Vínculo móvel', localizacao_bling: 'AUTO-01' })
+      .returning('id').executeTakeFirstOrThrow();
+    await sql`select sincronizar_localizacao_bling(${empresa}::uuid, ${produto.id}::uuid)`.execute(db);
+    const principal = await db.selectFrom('produto_localizacoes').selectAll().where('empresa_id', '=', empresa).where('produto_id', '=', produto.id).executeTakeFirstOrThrow();
+    const local = await db.insertInto('estoque_locais').values({ empresa_id: empresa, nome: 'Área complementar', tipo: 'área' }).returning('id').executeTakeFirstOrThrow();
+    const destino = await db.insertInto('estoque_bins').values({ empresa_id: empresa, local_id: local.id, codigo: 'MANUAL-01', nome: 'MANUAL-01', etiqueta: 'MANUAL-01' }).returning('id').executeTakeFirstOrThrow();
+    const rota = `/api/produtos/${produto.id}/localizacoes`;
+    const chamada = (payload: object) => app.inject({ method: 'POST', url: rota, payload });
+    expect((await chamada({ bin_id: principal.bin_id! })).statusCode).toBe(200);
+    expect((await app.inject(rota)).json().localizacoes[0].origem).toBe('bling');
+    expect((await chamada({ posicaoId: principal.id, quantidade: 3 })).statusCode).toBe(200);
+    expect((await chamada({ posicaoId: principal.id, bin_id: destino.id })).statusCode).toBe(409);
+    expect((await chamada({ posicaoId: principal.id, quantidade: 0 })).statusCode).toBe(200);
+    expect((await chamada({ posicaoId: principal.id, bin_id: destino.id })).statusCode).toBe(200);
+    await sql`select sincronizar_localizacao_bling(${empresa}::uuid, ${produto.id}::uuid)`.execute(db);
+    expect((await app.inject(rota)).json().localizacoes).toMatchObject([{ id: principal.id, bin_etiqueta: 'MANUAL-01', quantidade: '0', origem: 'wms' }]);
+    expect((await app.inject({ method: 'DELETE', url: rota + '/' + principal.id })).statusCode).toBe(200);
   });
 });

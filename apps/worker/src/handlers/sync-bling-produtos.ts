@@ -219,46 +219,6 @@ async function gravarGaleria(
   };
 }
 
-async function gravarLocalizacaoInicial(
-  trx: Transaction<DB>,
-  empresaId: string,
-  integracaoId: string,
-  produto: { id: string; localizacao_wms: string | null },
-  localizacao: string,
-): Promise<void> {
-  // A referência do Bling só inicializa uma posição, depois o WMS é a fonte operacional.
-  if (produto.localizacao_wms && produto.localizacao_wms !== localizacao) return;
-
-  const existente = await trx
-    .selectFrom('produto_localizacoes')
-    .select('id')
-    .where('empresa_id', '=', empresaId)
-    .where('produto_id', '=', produto.id)
-    .executeTakeFirst();
-  if (existente) return;
-
-  const criada = await trx
-    .insertInto('produto_localizacoes')
-    .values({
-      empresa_id: empresaId,
-      produto_id: produto.id,
-      integracao_id: integracaoId,
-      localizacao,
-      principal: true,
-      origem: 'bling',
-    })
-    // O índice de posição usa coalesce(deposito_id, UUID nulo).
-    .onConflict((oc) => oc.doNothing())
-    .returning('id')
-    .executeTakeFirst();
-  if (!criada) return;
-  await trx
-    .updateTable('produtos')
-    .set({ localizacao_wms: localizacao })
-    .where('id', '=', produto.id)
-    .execute();
-}
-
 async function gravarCadastro(
   trx: Transaction<DB>,
   empresaId: string,
@@ -286,17 +246,6 @@ async function gravarCadastro(
   const semPai = detalhe.formato === 'V' || idPai === 0;
   const temPai = !semPai && idBlingValido(idPai) && idPai !== detalhe.id;
   const excluido = detalhe.situacao === 'E';
-  const snapshot =
-    localizacao && !excluido
-      ? await trx
-          .selectFrom('produtos')
-          .select(['localizacao_bling', 'sincronizado_catalogo_em'])
-          .where('empresa_id', '=', empresaId)
-          .where('integracao_id', '=', integracaoId)
-          .where('id_bling', '=', detalhe.id)
-          .forUpdate()
-          .executeTakeFirst()
-      : undefined;
   const produto = await trx
     .insertInto('produtos')
     .values({
@@ -381,16 +330,11 @@ async function gravarCadastro(
           idPaiConfirmado === undefined ? eb.ref('excluded.sincronizado_catalogo_em') : undefined,
       })),
     )
-    .returning(['id', 'localizacao_wms'])
+    .returning('id')
     .executeTakeFirstOrThrow();
 
-  if (
-    !excluido &&
-    localizacao &&
-    !snapshot?.localizacao_bling &&
-    !snapshot?.sincronizado_catalogo_em
-  ) {
-    await gravarLocalizacaoInicial(trx, empresaId, integracaoId, produto, localizacao);
+  if (!excluido && estoque?.localizacao !== undefined) {
+    await sql`select sincronizar_localizacao_bling(${empresaId}::uuid, ${produto.id}::uuid)`.execute(trx);
   }
   if (galeriaInformada || imagens.length) {
     const { capa, pendente } = await gravarGaleria(
@@ -435,6 +379,8 @@ async function gravarProduto(
     throw new BlingApiError(502, 'Dados incompletos nas variações do produto');
   }
   const fotosPendentes = await ctx.db.transaction().execute(async (trx) => {
+    // Uma família de produtos pode criar vários endereços na mesma transação.
+    await sql`select pg_advisory_xact_lock(hashtextextended(${`sync-catalogo-estoque:${empresaId}`}, 0))`.execute(trx);
     const pendentes = [await gravarCadastro(trx, empresaId, integracaoId, detalhe, resumo)];
     if (variacoes) {
       const filhos = [...variacoes].sort((a, b) => a.id - b.id);

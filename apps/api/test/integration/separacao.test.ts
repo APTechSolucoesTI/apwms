@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createDb, sql } from '@wms/db';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,10 +34,9 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     isolated.searchParams.set('options', '-csearch_path=' + schema);
     db = createDb(isolated.toString());
 
-    const migrations = ['0001_base.sql', '0002_wms_full.sql', '0022_full_importacao_zpl.sql'];
-    for (const file of migrations) {
-      const path = new URL('../../../../packages/db/migrations/' + file, import.meta.url);
-      await sql.raw(await readFile(path, 'utf8')).execute(db);
+    const migrations = new URL('../../../../packages/db/migrations/', import.meta.url);
+    for (const file of (await readdir(migrations)).filter(name => name.endsWith('.sql')).sort()) {
+      await sql.raw(await readFile(new URL(file, migrations), 'utf8')).execute(db);
     }
     await db.insertInto('empresas').values([
       { id: empresaId, nome: 'Empresa A', slug: 'empresa-a' },

@@ -16,7 +16,7 @@ import { useTheme } from './theme-provider';
 const navigation = [
   { to: '/dashboard', label: 'Visão geral', icon: LayoutDashboard },
   { to: '/produtos', label: 'Produtos', icon: Package },
-  { to: '/estoque', label: 'Estoque físico', icon: Warehouse },
+  { to: '/estoque', label: 'Localizações', icon: Warehouse },
   { to: '/full', label: 'Remessas Full', icon: Truck },
   { to: '/coletor', label: 'Coletor', icon: ScanLine },
   { to: '/settings/integracao', label: 'Integrações', icon: Settings },

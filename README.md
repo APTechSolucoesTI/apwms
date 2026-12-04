@@ -46,5 +46,5 @@ docs/
 
 ## Etapas
 
-- A recuperação cobre o controle de chamadas ao Bling, o catálogo, a separação e o endereçamento físico com BINS.
+- A sincronização do Bling cadastra as localizações físicas por empresa. A operação complementa os vínculos e valida o saldo por localização no WMS.
 - A preparação Full usa o arquivo oficial TXT/ZPL de etiquetas de produto. Consulte o [guia operacional](docs/OPERACAO-WMS-FULL.md) e a [instalação do coletor Android](apps/collector-android/README.md).

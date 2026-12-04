@@ -1,11 +1,14 @@
 type Quantidade = number | string;
 
+export type LocalizacaoColeta = { etiqueta: string; disponivel: number | null; ordem_coleta: number | null };
+
 export type ComponenteKit = {
   id: string;
   sku: string | null;
   nome: string | null;
   quantidade: number;
   gtin?: string | null;
+  localizacoes?: LocalizacaoColeta[];
 };
 
 export type ItemSeparacao = {
@@ -20,6 +23,7 @@ export type ItemSeparacao = {
   qtd_confirmada: Quantidade;
   qtd_coletada: Quantidade;
   bin: string | null;
+  localizacoes?: LocalizacaoColeta[];
   status_item: string;
   atualizado_em: string;
   imagem_url?: string | null;

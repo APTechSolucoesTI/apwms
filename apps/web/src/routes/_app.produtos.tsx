@@ -347,8 +347,8 @@ function ProdutosPage() {
                 className="h-11 rounded-md border border-input bg-background px-2 text-xs sm:h-8"
               >
                 <option value="">Qualquer localização</option>
-                <option value="com">Com bin</option>
-                <option value="sem">Sem bin</option>
+                <option value="com">Com localização</option>
+                <option value="sem">Sem localização</option>
               </select>
 
               <select
@@ -386,8 +386,8 @@ function ProdutosPage() {
                   setLocalizacaoFiltro(e.target.value);
                   setPagina(1);
                 }}
-                placeholder="Filtrar por bin…"
-                aria-label="Filtrar por bin"
+                placeholder="Filtrar por localização…"
+                aria-label="Filtrar por localização"
                 className="h-11 w-40 text-xs sm:h-8"
               />
               <select value={imagem} onChange={(e) => {
@@ -409,7 +409,7 @@ function ProdutosPage() {
               {data.resumo.sem_localizacao > 0 && (
                 <span className="flex items-center gap-1 text-warning-fg">
                   <AlertTriangle className="size-3.5" aria-hidden="true" />
-                  <span className="font-semibold">{data.resumo.sem_localizacao}</span> sem bin
+                  <span className="font-semibold">{data.resumo.sem_localizacao}</span> sem localização
                 </span>
               )}
               {data.resumo.sem_mlb > 0 && (
@@ -626,7 +626,7 @@ function ProdutosPage() {
                             ) : (
                               <span className="inline-flex items-center gap-1 text-xs text-warning-fg">
                                 <AlertTriangle className="size-3.5" aria-hidden="true" />
-                                sem bin
+                                Sem localização
                               </span>
                             )}
                           </td>

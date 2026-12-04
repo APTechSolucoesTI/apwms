@@ -171,7 +171,7 @@ function FullDetalhePage() {
                 <div key={item.id} className="flex items-center justify-between gap-3">
                   <div className="flex-1">
                     <div className="text-xs font-medium">{item.sku || item.titulo || 'Item'}</div>
-                    <div className="text-xs text-muted-foreground">{item.bin || 'sem bin'}</div>
+                    <div className="text-xs text-muted-foreground">{item.bin || 'Sem localização'}</div>
                   </div>
                   <div className="text-right">
                     <div className="text-xs">{Number(item.qtd_conferida_zpl ?? item.qtd_coletada ?? 0)} / {Number(item.qtd_confirmada ?? 0)}</div>
@@ -202,7 +202,7 @@ function FullDetalhePage() {
                 <th className="pb-3 text-center">Solicitado</th>
                 <th className="pb-3 text-center">Separado</th>
                 <th className="pb-3 text-center">Conferido</th>
-                <th className="pb-3">Bin</th>
+                <th className="pb-3">Localização</th>
                 <th className="pb-3 text-center">Status</th>
               </tr>
             </thead>

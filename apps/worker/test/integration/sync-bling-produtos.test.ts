@@ -113,7 +113,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     expect(proxima).toHaveBeenCalledWith(null);
   });
 
-  it('grava fotos do detalhe e localização inicial uma vez, preservando a posição operacional manual', async () => {
+  it('sincroniza a localização vinculada sem sobrescrever a posição operacional manual', async () => {
     const { empresaId, integracaoId } = await novaConexao();
     const erros: string[] = [];
     const contadores = { produtos: 0, kits: 0, componentes: 0 };
@@ -215,7 +215,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       integracaoId,
     );
     expect(await posicoes()).toEqual([
-      { localizacao: '14A', origem: 'bling', principal: false },
+      { localizacao: '19B', origem: 'bling', principal: false },
       { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
     ]);
     expect(
@@ -231,10 +231,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
       await banco.selectFrom('produtos').select(['localizacao_bling', 'localizacao_wms'])
         .where('id', '=', produto.id).executeTakeFirstOrThrow(),
     ).toEqual({ localizacao_bling: null, localizacao_wms: 'BIN-WMS' });
-    expect(await posicoes()).toEqual([
-      { localizacao: '14A', origem: 'bling', principal: false },
-      { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
-    ]);
+    expect(await posicoes()).toEqual([{ localizacao: 'BIN-WMS', origem: 'wms', principal: true }]);
     expect(erros).toEqual([]);
   });
 
@@ -478,7 +475,7 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
     expect(await lerProduto()).toMatchObject({ id, situacao: 'A', excluido_bling_em: null });
   });
 
-  it('registra a referência inicial do Bling em um produto previamente posicionado pelo WMS', async () => {
+  it('complementa a posição prévia do WMS e respeita o desvínculo explícito no mesmo endereço', async () => {
     const { empresaId, integracaoId } = await novaConexao();
     const { id } = await banco
       .insertInto('produtos')
@@ -519,12 +516,15 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
         .select(['localizacao', 'origem', 'principal'])
         .where('produto_id', '=', id)
         .execute(),
-    ).toEqual([{ localizacao: 'BIN-WMS', origem: 'wms', principal: true }]);
+    ).toEqual(expect.arrayContaining([
+      { localizacao: '14A', origem: 'bling', principal: false },
+      { localizacao: 'BIN-WMS', origem: 'wms', principal: true },
+    ]));
 
     await banco.deleteFrom('produto_localizacoes').where('produto_id', '=', id).execute();
     await banco
       .updateTable('produtos')
-      .set({ localizacao_wms: null })
+      .set({ localizacao_wms: null, localizacao_bling_ignorada: '14a' })
       .where('id', '=', id)
       .execute();
     await syncProdutos(ctx, client, empresaId, contadores, () => undefined, integracaoId, {
@@ -537,6 +537,50 @@ describe.skipIf(!databaseUrl)('catálogo Bling no PostgreSQL', () => {
         .where('produto_id', '=', id)
         .execute(),
     ).toEqual([]);
+  });
+
+  it('reusa etiquetas por empresa, preserva saldos e recupera a autovinculação quando o endereço muda', async () => {
+    const { empresaId, integracaoId } = await novaConexao();
+    const outra = await novaConexao();
+    async function local(empresa: string) {
+      return await banco.insertInto('estoque_locais').values({ empresa_id: empresa, nome: 'Galpão', tipo: 'galpao' })
+        .returning('id').executeTakeFirstOrThrow();
+    }
+    const { id: localId } = await local(empresaId);
+    const { id: localOutro } = await local(outra.empresaId);
+    const [destino, destinoOutro] = await banco.insertInto('estoque_bins').values([
+      { empresa_id: empresaId, local_id: localId, codigo: 'Especial', nome: 'Endereço antigo', etiqueta: 'A-01-02' },
+      { empresa_id: outra.empresaId, local_id: localOutro, codigo: 'A-01-02', nome: 'Mesmo código outra empresa', etiqueta: 'A-01-02' },
+    ]).returning('id').execute();
+    const detalheProduto = (id: number, referencia: string) => ({ ...detalhe, id, codigo: 'TEST-' + id, estoque: { localizacao: referencia } });
+    const importador = (id: number, referencia: string) => syncProdutos(ctx, cliente(() => detalheProduto(id, referencia)), empresaId,
+      { produtos: 0, kits: 0, componentes: 0 }, vi.fn(), integracaoId, { produtoBlingId: id });
+
+    await Promise.all([importador(44, ' a-01-02 '), importador(45, 'A-01-02')]);
+    const produto = await banco.selectFrom('produtos').select('id').where('empresa_id', '=', empresaId).where('id_bling', '=', 44).executeTakeFirstOrThrow();
+    const posicoes = () => banco.selectFrom('produto_localizacoes')
+      .select(['id', 'bin_id', 'localizacao', 'quantidade', 'quantidade_validada', 'origem', 'principal'])
+      .where('empresa_id', '=', empresaId).orderBy('localizacao').execute();
+    const iniciais = await posicoes();
+    expect(iniciais).toHaveLength(2);
+    expect(iniciais.map(({ bin_id }) => bin_id)).toEqual([destino!.id, destino!.id]);
+    expect(iniciais.every(posicao => Number(posicao.quantidade) === 0 && !posicao.quantidade_validada)).toBe(true);
+    expect(iniciais.some(posicao => posicao.bin_id === destinoOutro!.id)).toBe(false);
+
+    await banco.updateTable('produto_localizacoes').set({ quantidade: 10, quantidade_validada: true })
+      .where('produto_id', '=', produto.id).execute();
+    await importador(44, 'C-01');
+    const alteradas = await posicoes();
+    expect( alteradas.filter(posicao => Number(posicao.quantidade) === 10) ).toHaveLength(1);
+    expect(alteradas.find(posicao => posicao.localizacao === 'C-01')).toMatchObject({ quantidade: '0', quantidade_validada: false });
+    await banco.deleteFrom('produto_localizacoes').where('produto_id', '=', produto.id).where('localizacao', '=', 'C-01').execute();
+    await banco.updateTable('produtos').set({ localizacao_bling_ignorada: 'C-01' }).where('id', '=', produto.id).execute();
+    await importador(44, 'c-01');
+    expect((await posicoes()).some(posicao => posicao.localizacao === 'C-01')).toBe(false);
+    await importador(44, 'D-01');
+    await importador(44, 'C-01');
+    expect((await posicoes()).some(posicao => posicao.localizacao === 'C-01')).toBe(true);
+    expect((await posicoes()).some(posicao => posicao.localizacao === 'D-01')).toBe(false);
   });
 
   it('interrompe o catálogo no rate limit do detalhe, sem registrar o produto como atualizado', async () => {

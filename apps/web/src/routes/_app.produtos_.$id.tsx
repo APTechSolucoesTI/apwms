@@ -11,13 +11,10 @@ import {
   Loader2,
   MapPin,
   AlertTriangle,
-  Plus,
-  Trash2,
   ExternalLink,
   History,
   CheckCircle2,
   CircleAlert,
-  X,
   Save,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -27,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { meQuery } from '@/lib/auth';
+import { PainelLocalizacoes } from '@/components/produtos/painel-localizacoes';
 
 export const Route = createFileRoute('/_app/produtos_/$id')({
   component: ProdutoDetalhePage,
@@ -64,12 +62,6 @@ function ProdutoDetalhePage() {
     enabled: !isPending,
   });
 
-  const { data: localizacoes } = useQuery({
-    queryKey: ['produto-localizacoes', id],
-    queryFn: async () => api<any>(`/api/produtos/${id}/localizacoes`),
-    enabled: !isPending && aba === 'estoque',
-  });
-
   const { data: movimentos } = useQuery({
     queryKey: ['produto-movimentos', id],
     queryFn: async () => api<any>(`/api/produtos/${id}/movimentos`),
@@ -105,33 +97,6 @@ function ProdutoDetalhePage() {
       }),
     onSuccess: (dados) => setDiagnostico(dados),
     onError: (e: any) => setDiagnostico({ erro: e?.message ?? 'Falha no diagnóstico.' }),
-  });
-
-  /** Marca uma posição como a principal (a que aparece como Localização WMS). */
-  const definirPrincipal = useMutation({
-    mutationFn: async (posicaoId: string) =>
-      api(`/api/produtos/${id}/localizacoes`, {
-        method: 'POST',
-        body: { posicaoId },
-      }),
-    onSuccess: () => {
-      setMensagem('Posição principal alterada.');
-      queryClient.invalidateQueries({ queryKey: ['produto-localizacoes', id] });
-      queryClient.invalidateQueries({ queryKey: ['produto', id] });
-    },
-    onError: (e: any) => setMensagem(e?.message ?? 'Erro ao alterar a posição principal.'),
-  });
-
-  /** Remove uma posição cadastrada no WMS. */
-  const removerLocalizacao = useMutation({
-    mutationFn: async (posicaoId: string) =>
-      api(`/api/produtos/${id}/localizacoes/${posicaoId}`, { method: 'DELETE' }),
-    onSuccess: () => {
-      setMensagem('Posição removida.');
-      queryClient.invalidateQueries({ queryKey: ['produto-localizacoes', id] });
-      queryClient.invalidateQueries({ queryKey: ['produto', id] });
-    },
-    onError: (e: any) => setMensagem(e?.message ?? 'Erro ao remover a posição.'),
   });
 
   if (isPending) return <div className="py-20 text-center">Carregando…</div>;
@@ -183,7 +148,7 @@ function ProdutoDetalhePage() {
               {semLocalizacao && (
                 <Badge variant="warning">
                   <AlertTriangle className="mr-1 size-3.5" aria-hidden="true" />
-                  Sem bin
+                  Sem localização
                 </Badge>
               )}
             </div>
@@ -477,78 +442,7 @@ function ProdutoDetalhePage() {
       {/* ---------------- ESTOQUE ---------------- */}
       {aba === 'estoque' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <MapPin className="size-5" aria-hidden="true" />
-                Localizações de estoque
-              </CardTitle>
-              <CardDescription>
-                Um produto pode ocupar mais de uma posição. O Bling guarda uma; o WMS permite
-                várias.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {podeEditarPosicao && <FormularioLocalizacao produtoId={id} />}
-              {localizacoes?.localizacoes?.length ? (
-                <ul className="space-y-2">
-                  {localizacoes.localizacoes.map((loc: any) => (
-                    <li
-                      key={loc.id}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-sm font-semibold">{loc.bin_codigo ?? loc.localizacao}</span>
-                          {loc.principal && <Badge variant="success">Principal</Badge>}
-                          <Badge variant={loc.origem === 'bling' ? 'outline' : 'info'}>
-                            {loc.origem === 'bling' ? 'do Bling' : 'do WMS'}
-                          </Badge>
-                        </div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {loc.bin_nome ?? loc.deposito_nome ?? 'Endereço legado'} ·{' '}
-                          {loc.quantidade_validada
-                            ? `${Number(loc.quantidade)} físico · ${Number(loc.quantidade_reservada)} reservado · ${Number(loc.disponivel)} disponível`
-                            : 'Saldo físico a conferir'}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 gap-1">
-                        {podeEditarPosicao && !loc.principal && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Definir como principal"
-                            onClick={() => definirPrincipal.mutate(loc.id)}
-                          >
-                            <CheckCircle2 className="size-4" aria-hidden="true" />
-                          </Button>
-                        )}
-                        {podeEditarPosicao && loc.origem === 'wms' && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Remover localização"
-                            onClick={() => removerLocalizacao.mutate(loc.id)}
-                          >
-                            <Trash2 className="size-4 text-danger-fg" aria-hidden="true" />
-                          </Button>
-                        )}
-                      </div>
-                      {podeEditarPosicao && !loc.bin_id && <FormularioLocalizacao produtoId={id} posicaoId={loc.id} />}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border py-10 text-center">
-                  <MapPin className="size-8 text-muted-foreground" aria-hidden="true" />
-                  <p className="text-sm font-medium">Nenhuma posição cadastrada</p>
-                  <p className="text-xs text-muted-foreground">
-                    Este produto não tem bin no Bling nem no WMS. Adicione a posição acima.
-                  </p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <PainelLocalizacoes key={id} produtoId={id} empresaId={usuario?.empresa_id} edicao={podeEditarPosicao} />
 
           <Card>
             <CardHeader>
@@ -798,7 +692,7 @@ function ConfiguracaoColeta({ produto }: { produto: any }) {
   });
 
   const MODOS = [
-    { value: 'unidade', label: 'Unidade', descricao: 'Pega o item na bin e confirma a quantidade.' },
+    { value: 'unidade', label: 'Unidade', descricao: 'Retire o item da localização e confirme a quantidade.' },
     { value: 'kit', label: 'Kit (composição)', descricao: 'Apita a caixa do kit e confere cada componente.' },
     { value: 'medida', label: 'Por medida', descricao: 'Informa a metragem necessária e o motivo.' },
   ];
@@ -847,99 +741,5 @@ function ConfiguracaoColeta({ produto }: { produto: any }) {
         {mensagem && <span className="text-xs text-muted-foreground">{mensagem}</span>}
       </div>
     </div>
-  );
-}
-
-/** Adiciona uma posição de estoque ao produto. */
-function FormularioLocalizacao({ produtoId, posicaoId }: { produtoId: string; posicaoId?: string }) {
-  const queryClient = useQueryClient();
-  const [aberto, setAberto] = useState(false);
-  const [busca, setBusca] = useState('');
-  const [aplicada, setAplicada] = useState('');
-  const [bin, setBin] = useState('');
-  const [quantidade, setQuantidade] = useState('0');
-  const [erro, setErro] = useState<string | null>(null);
-  const buscaId = 'buscar-bin-' + (posicaoId ?? produtoId);
-  const selecionarId = 'selecionar-bin-' + (posicaoId ?? produtoId);
-  const dados = useQuery({
-    queryKey: ['estoque-bins-ativos', aplicada],
-    enabled: aberto,
-    queryFn: ({ signal }) => api<{ bins: { id: string; codigo: string; nome: string }[] }>(
-      '/api/estoque/bins?' + new URLSearchParams({ ativo: 'true', search: aplicada, pageSize: '20' }), { signal },
-    ),
-  });
-
-  const salvar = useMutation({
-    mutationFn: async () =>
-      api(`/api/produtos/${produtoId}/localizacoes`, {
-        method: 'POST',
-        body: { bin_id: bin, posicaoId, ...(posicaoId ? {} : { quantidade: Number(quantidade) }) },
-      }),
-    onSuccess: () => {
-      setBusca('');
-      setAplicada('');
-      setBin('');
-      setQuantidade('0');
-      setErro(null);
-      setAberto(false);
-      queryClient.invalidateQueries({ queryKey: ['produto-localizacoes', produtoId] });
-      queryClient.invalidateQueries({ queryKey: ['produto', produtoId] });
-    },
-    onError: (e) => setErro(e.message),
-  });
-
-  if (!aberto) {
-    return (
-      <Button variant="outline" size="sm" onClick={() => setAberto(true)}>
-        <Plus className="mr-1.5 size-4" aria-hidden="true" />
-        {posicaoId ? 'Vincular BIN' : 'Adicionar posição'}
-      </Button>
-    );
-  }
-
-  return (
-    <form className="w-full space-y-3 rounded-lg border border-border p-3" onSubmit={(event) => {
-      event.preventDefault();
-      if (bin && !salvar.isPending) salvar.mutate();
-    }}>
-      <div className="space-y-2">
-        <Label htmlFor={buscaId}>Buscar BIN por código, nome ou etiqueta</Label>
-        <div className="flex gap-2">
-          <Input id={buscaId} value={busca} maxLength={150} onChange={(e) => setBusca(e.target.value)} />
-          <Button type="button" variant="outline" onClick={() => { setBin(''); setAplicada(busca.trim()); }}>Buscar</Button>
-        </div>
-        <Label htmlFor={selecionarId}>BIN</Label>
-        <select id={selecionarId} value={bin} required onChange={(e) => setBin(e.target.value)}
-          className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
-          <option value="">{dados.isPending ? 'Carregando…' : 'Selecione'}</option>
-          {dados.data?.bins.map((item) => <option key={item.id} value={item.id}>{item.codigo} · {item.nome}</option>)}
-        </select>
-        {dados.isError && <p role="alert" className="text-sm text-destructive">Não foi possível consultar os BINS.</p>}
-        {dados.data?.bins.length === 0 && <p className="text-sm text-muted-foreground">Nenhum BIN ativo para essa busca. <Link to="/estoque" className="underline">Abrir estoque físico</Link></p>}
-      </div>
-      {!posicaoId && <div className="space-y-1.5">
-        <Label htmlFor={'quantidade-' + produtoId}>Quantidade física</Label>
-        <Input
-          id={'quantidade-' + produtoId}
-          type="number"
-          min="0"
-          step="0.001"
-          required
-          value={quantidade}
-          onChange={(e) => setQuantidade(e.target.value)}
-        />
-      </div>}
-      {erro && <p role="alert" className="text-xs text-danger-fg">{erro}</p>}
-      <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={salvar.isPending || !bin}>
-          <Save className="mr-1.5 size-4" aria-hidden="true" />
-          Salvar posição
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => setAberto(false)}>
-          <X className="mr-1.5 size-4" aria-hidden="true" />
-          Cancelar
-        </Button>
-      </div>
-    </form>
   );
 }

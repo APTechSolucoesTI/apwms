@@ -547,7 +547,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
    * A busca cobre SKU, descrição, código de barras e MLB — o operador digita
    * qualquer um deles e encontra o produto. Os filtros de estoque e de
    * localização respondem ao que a operação precisa achar rápido: "o que está
-   * sem bin" e "o que está disponível".
+   * sem localização" e "o que está disponível".
    */
   app.get('/api/produtos', async (req) => {
     const c = requireEmpresa(req.ctx);
@@ -564,7 +564,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         situacao: z.enum(['A', 'I', 'todos']).default('todos'),
         /** Filtro por posição de estoque. */
         localizacao: z.string().trim().optional(),
-        /** 'com' só os que têm bin | 'sem' só os que não têm. */
+        /** 'com' só os produtos com localização | 'sem' só os demais. */
         localizacaoStatus: z.enum(['com', 'sem']).optional(),
         /** Disponibilidade de estoque. */
         disponibilidade: z.enum(['disponivel', 'zerado', 'reservado']).optional(),
@@ -638,7 +638,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
               .onRef('b.empresa_id', '=', 'p.empresa_id'))
             .select('p.id').whereRef('p.produto_id', '=', 'produtos.id')
             .whereRef('p.empresa_id', '=', 'produtos.empresa_id')
-            .where((ref) => ref.or([ref('p.localizacao', 'ilike', termo), ref('b.codigo', 'ilike', termo)]))),
+            .where((ref) => ref.or([ref('p.localizacao', 'ilike', termo), ref('b.codigo', 'ilike', termo), ref('b.etiqueta', 'ilike', termo)]))),
         ]));
       }
       if (q.localizacaoStatus === 'com')
@@ -735,9 +735,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .selectFrom('produto_localizacoes as p')
       .leftJoin('estoque_bins as b', (join) => join.onRef('b.id', '=', 'p.bin_id')
         .onRef('b.empresa_id', '=', 'p.empresa_id'))
-      .selectAll('p').select(['b.codigo as bin_codigo', 'b.nome as bin_nome'])
+      .selectAll('p').select(['b.codigo as bin_codigo', 'b.nome as bin_nome', 'b.etiqueta as bin_etiqueta', 'b.ordem_coleta as bin_ordem_coleta'])
       .where('p.produto_id', '=', id).where('p.empresa_id', '=', c.empresaId)
-      .orderBy('p.principal', 'desc')
+      .orderBy('p.principal', 'desc').orderBy('b.ordem_coleta', 'asc')
       .orderBy('p.localizacao', 'asc')
       .execute();
 
@@ -760,13 +760,27 @@ export function registerBling(app: FastifyInstance, r: Resources) {
   async function bloquearProduto(trx: Transaction<DB>, empresaId: string, produtoId: string) {
     const produto = await trx
       .selectFrom('produtos')
-      .select('integracao_id')
+      .select(['integracao_id', 'localizacao_bling'])
       .where('empresa_id', '=', empresaId)
       .where('id', '=', produtoId)
       .forUpdate()
       .executeTakeFirst();
     if (!produto) throw new ApiError(404, 'not_found', 'Produto não encontrado.');
     return produto;
+  }
+
+  async function suprimirReferenciaBling(
+    trx: Transaction<DB>, empresaId: string, produtoId: string,
+    referencia: string | null, posicao: { localizacao: string; bin_id: string | null; bling_referencia: string | null },
+  ) {
+    if (!referencia?.trim()) return;
+    const normalizar = (texto: string | null | undefined) => texto?.trim().toLowerCase();
+    const endereco = posicao.bin_id ? await trx.selectFrom('estoque_bins').select(['codigo', 'etiqueta'])
+      .where('empresa_id', '=', empresaId).where('id', '=', posicao.bin_id).executeTakeFirst() : undefined;
+    if (![posicao.localizacao, posicao.bling_referencia, endereco?.codigo, endereco?.etiqueta]
+      .some(valor => normalizar(valor) === normalizar(referencia))) return;
+    await trx.updateTable('produtos').set({ localizacao_bling_ignorada: referencia })
+      .where('empresa_id', '=', empresaId).where('id', '=', produtoId).execute();
   }
 
   async function definirPosicaoPrincipal(
@@ -776,6 +790,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     posicao: { id: string; localizacao: string } | undefined,
     agora: Date,
   ) {
+    let identificacao = posicao?.localizacao ?? null;
     if (posicao) {
       const principal = sql<boolean>`${sql.ref('id')} = ${posicao.id}`;
       await trx
@@ -785,10 +800,14 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         .where('produto_id', '=', produtoId)
         .where('principal', 'is distinct from', principal)
         .execute();
+      const endereco = await trx.selectFrom('produto_localizacoes as p')
+        .innerJoin('estoque_bins as b', join => join.onRef('b.id', '=', 'p.bin_id').onRef('b.empresa_id', '=', 'p.empresa_id'))
+        .select(['b.etiqueta', 'b.codigo']).where('p.empresa_id', '=', empresaId).where('p.id', '=', posicao.id).executeTakeFirst();
+      identificacao = endereco?.etiqueta ?? endereco?.codigo ?? identificacao;
     }
     await trx
       .updateTable('produtos')
-      .set({ localizacao_wms: posicao?.localizacao ?? null, atualizado_em: agora })
+      .set({ localizacao_wms: identificacao, atualizado_em: agora })
       .where('empresa_id', '=', empresaId)
       .where('id', '=', produtoId)
       .execute();
@@ -827,33 +846,26 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           .where('bin.ativo', '=', true).where('local.ativo', '=', true)
           .executeTakeFirst()
         : undefined;
-      if (b.bin_id && !bin) throw new ApiError(404, 'estoque_bin', 'BIN ativo não encontrado.');
-
-      if (b.posicaoId) {
-        const posicao = await posicoes
-          .select(['id', 'localizacao', 'principal', 'bin_id'])
-          .where('id', '=', b.posicaoId)
-          .executeTakeFirst();
-        if (!posicao) throw new ApiError(404, 'not_found', 'Posição não encontrada.');
-        if (bin) {
-          if (posicao.bin_id && posicao.bin_id !== bin.id) {
-            throw new ApiError(409, 'estoque_bin_vinculado', 'Use uma transferência de estoque para trocar o BIN de uma posição vinculada.');
-          }
-          const existente = await posicoes.select('id').where('bin_id', '=', bin.id)
-            .where('id', '!=', posicao.id).executeTakeFirst();
-          if (existente) throw new ApiError(409, 'estoque_bin_vinculado', 'O produto já possui uma posição neste BIN.');
-          await trx.updateTable('produto_localizacoes').set({ bin_id: bin.id, atualizado_em: agora })
-            .where('id', '=', posicao.id).where('empresa_id', '=', empresaId).execute();
-        }
-        if (!bin || b.principal) await definirPosicaoPrincipal(trx, empresaId, id, posicao, agora);
-        return { ok: true, id: posicao.id };
+      if (b.bin_id && !bin) throw new ApiError(404, 'estoque_localizacao', 'Localização ativa não encontrada.');
+      const posicao = b.posicaoId ? await posicoes.selectAll().where('id', '=', b.posicaoId).executeTakeFirst() : undefined;
+      if (b.posicaoId && !posicao) throw new ApiError(404, 'not_found', 'Posição não encontrada.');
+      const trocando = Boolean(posicao && bin && posicao.bin_id && posicao.bin_id !== bin.id);
+      const vinculando = Boolean(posicao && bin && !posicao.bin_id);
+      if (posicao && trocando && (Number(posicao.quantidade) !== 0 || Number(posicao.quantidade_reservada) !== 0)) {
+        throw new ApiError(409, 'posicao_com_estoque', 'Transfira o saldo e libere as reservas antes de trocar a localização.');
+      }
+      if (posicao && bin && (trocando || vinculando)) {
+        const destinoOcupado = await posicoes.select('id').where('id', '<>', posicao.id)
+          .where(eb => eb.or([eb('bin_id', '=', bin.id), eb.and([eb('localizacao', '=', bin.codigo), eb('deposito_id', 'is', null)])])).executeTakeFirst();
+        if (destinoOcupado) throw new ApiError(409, 'localizacao_vinculada', 'O produto já está vinculado a essa localização.');
+        if (trocando) await suprimirReferenciaBling(trx, empresaId, id, produto.localizacao_bling, posicao);
       }
 
-      const localizacao = bin?.codigo ?? b.localizacao;
+      const localizacao = trocando ? bin?.codigo : (posicao?.localizacao ?? bin?.codigo ?? b.localizacao);
       if (!localizacao) {
         throw new ApiError(400, 'localizacao_obrigatoria', 'Informe a localização.');
       }
-      const depositoId = bin ? null : (b.deposito_id ?? null);
+      const depositoId = trocando ? null : (posicao ? posicao.deposito_id : bin ? null : (b.deposito_id ?? null));
       if (depositoId) {
         const deposito = await trx
           .selectFrom('depositos')
@@ -864,14 +876,14 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         if (!deposito) throw new ApiError(404, 'not_found', 'Depósito não encontrado.');
       }
 
-      const existentes = posicoes.select(['id', 'quantidade', 'quantidade_reservada', 'quantidade_validada', 'observacao', 'principal']);
+      const existentes = posicoes.select(['id', 'quantidade', 'quantidade_reservada', 'quantidade_validada', 'observacao', 'principal', 'origem']);
       const porEnderecoLegado = existentes.where('localizacao', '=', localizacao)
         .where('deposito_id', depositoId ? '=' : 'is', depositoId);
-      const existente = bin
+      const existente = posicao ?? (bin
         ? await existentes.where('bin_id', '=', bin.id).executeTakeFirst()
-        : await porEnderecoLegado.where('bin_id', 'is', null).executeTakeFirst();
+        : await porEnderecoLegado.where('bin_id', 'is', null).executeTakeFirst());
       if (bin && !existente && await porEnderecoLegado.executeTakeFirst()) {
-        throw new ApiError(409, 'estoque_localizacao_legada', 'Vincule o BIN na posição existente para preservar o saldo atual.');
+        throw new ApiError(409, 'estoque_localizacao_legada', 'Vincule a localização na posição existente para preservar o saldo atual.');
       }
       const quantidadeAnterior = Number(existente?.quantidade ?? 0);
       const reservadaAnterior = Number(existente?.quantidade_reservada ?? 0);
@@ -891,14 +903,15 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         quantidade_validada: b.quantidade !== undefined || (existente?.quantidade_validada ?? false),
         observacao: b.observacao === undefined ? (existente?.observacao ?? null) : b.observacao,
         atualizado_em: agora,
-        origem: 'wms',
+        origem: trocando ? 'wms' : (existente?.origem ?? 'wms'),
       };
 
       let posicaoId = existente?.id;
       if (posicaoId) {
         await trx
           .updateTable('produto_localizacoes')
-          .set(valores)
+          .set({ ...valores, ...((trocando || vinculando) && bin ? { bin_id: bin.id } : {}),
+            ...(trocando ? { localizacao, deposito_id: depositoId, bling_referencia: null } : {}) })
           .where('empresa_id', '=', empresaId)
           .where('produto_id', '=', id)
           .where('id', '=', posicaoId)
@@ -972,13 +985,13 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       .parse(req.params);
 
     return r.db.transaction().execute(async (trx) => {
-      await bloquearProduto(trx, empresaId, id);
+      const produto = await bloquearProduto(trx, empresaId, id);
       const posicoes = trx
         .selectFrom('produto_localizacoes')
         .where('empresa_id', '=', empresaId)
         .where('produto_id', '=', id);
       const posicao = await posicoes
-        .select(['principal', 'quantidade', 'quantidade_reservada'])
+        .select(['principal', 'quantidade', 'quantidade_reservada', 'localizacao', 'bin_id', 'bling_referencia'])
         .where('id', '=', posicaoId)
         .executeTakeFirst();
       if (!posicao) throw new ApiError(404, 'not_found', 'Localização não encontrada.');
@@ -990,6 +1003,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         );
       }
 
+      await suprimirReferenciaBling(trx, empresaId, id, produto.localizacao_bling, posicao);
       await trx
         .deleteFrom('produto_localizacoes')
         .where('empresa_id', '=', empresaId)

@@ -28,10 +28,11 @@ O seletor no cabeçalho mostra apenas empresas ativas vinculadas ao usuário. Ad
 
 ## Catálogo e estoque físico
 
-- Em **Estoque físico → Locais de estoque**, cadastre galpões, áreas ou corredores com os tipos e a profundidade usados pela Nadel.
-- Em **Estoque físico → BINS**, associe o BIN ao local, informe seu código, ordem de coleta e o identificador da etiqueta existente. O botão de impressão gera o QR Code desse identificador ou do código do BIN.
-- Em **Produtos → Estoque e localização**, selecione um BIN já cadastrado. Use **Vincular BIN** em uma posição legada para preservar o endereço e seus dados.
-- O detalhe do produto mostra a referência atual do Bling separadamente das posições do WMS. Confirme o saldo físico no WMS antes de usar uma quantidade legada como disponibilidade por BIN.
+- Em **Localizações → Locais de estoque**, cadastre galpões, áreas ou corredores com os tipos e a profundidade usados pela Nadel.
+- Em **Localizações**, consulte os endereços importados, abra os produtos vinculados e encontre os produtos ativos sem localização. Para cadastrar um endereço adicional, informe o identificador da etiqueta existente, o local, a ordem de coleta e a capacidade.
+- O grupo **Importadas do Bling** reúne endereços novos da sincronização. A mesma referência usa uma única localização dentro da empresa. Endereços existentes são reaproveitados e a importação preserva os saldos físicos, reservas e vínculos manuais.
+- Em **Produtos → Estoque e localização**, adicione localizações complementares ou informe a contagem física de cada uma. Se o Bling trocar o endereço, o WMS atualiza o vínculo automático sem saldo confirmado e mantém as posições com dados operacionais. Remover manualmente um vínculo impede que o mesmo endereço do Bling seja reassociado até a referência mudar.
+- Cada posição tem seu próprio saldo. Uma referência do Bling por si só aparece com saldo físico a conferir. O coletor mostra as localizações em ordem de coleta e exibe separadamente as posições dos componentes de um kit.
 - A carga do catálogo grava as fotos da CDN do Bling no volume do WMS. Assim que a cópia é gravada, o produto e a galeria passam a usar o arquivo local. Se uma foto estiver indisponível no Bling, uma consulta pontual ao produto pode obter uma referência atualizada.
 - Em **Produtos**, o catálogo Operacional usa os registros vinculados à conta de origem. Em 3 de dezembro de 2026, foram removidas 6.186 cópias legadas da Nadel com o mesmo ID Bling e SKU, após verificar o backup e a ausência de vínculos operacionais. A ação ficou registrada na auditoria.
 - Os saldos físico e virtual informados pelo Bling são exibidos separadamente. O saldo virtual representa o disponível após reservas no Bling.

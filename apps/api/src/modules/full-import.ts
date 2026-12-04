@@ -83,13 +83,14 @@ async function montarPrevia(db: Db, empresaId: string, arquivo: ArquivoFull) {
   const ids = [...new Set([...produtos, ...filhos].map(p => p.id))];
   const posicoes = ids.length ? await db.selectFrom('produto_localizacoes as p')
     .leftJoin('estoque_bins as b', (join) => join.onRef('b.id', '=', 'p.bin_id').onRef('b.empresa_id', '=', 'p.empresa_id'))
-    .select(['p.produto_id', 'p.localizacao', 'p.quantidade', 'p.quantidade_reservada', 'p.quantidade_validada', 'b.codigo as bin'])
+    .leftJoin('estoque_locais as l', join => join.onRef('l.id', '=', 'b.local_id').onRef('l.empresa_id', '=', 'b.empresa_id'))
+    .select(['p.produto_id', 'p.localizacao', 'p.quantidade', 'p.quantidade_reservada', 'p.quantidade_validada', 'b.etiqueta', 'b.codigo as bin'])
     .where('p.empresa_id', '=', empresaId).where('p.produto_id', 'in', ids)
-    .where(eb => eb.or([eb('p.bin_id', 'is', null), eb('b.ativo', '=', true)]))
-    .orderBy('p.principal', 'desc').orderBy('b.ordem_coleta', 'asc').orderBy('p.criado_em', 'asc').execute() : [];
+    .where(eb => eb.or([eb('p.bin_id', 'is', null), eb.and([eb('b.ativo', '=', true), eb('l.ativo', '=', true)])]))
+    .orderBy('b.ordem_coleta', 'asc').orderBy('p.principal', 'desc').orderBy('p.criado_em', 'asc').execute() : [];
   const estoque = new Map<string, { local: string; disponivel: number | null }[]>();
   for (const posicao of posicoes) {
-    const local = posicao.bin ?? posicao.localizacao;
+    const local = posicao.etiqueta ?? posicao.bin ?? posicao.localizacao;
     if (!local.trim()) continue;
     const valores = estoque.get(posicao.produto_id) ?? [];
     valores.push({ local, disponivel: posicao.quantidade_validada ? Math.max(0, Number(posicao.quantidade) - Number(posicao.quantidade_reservada)) : null });
