@@ -274,7 +274,7 @@ function ProdutoAtual({ item, indice }: { item: ItemSeparacao; indice: number })
               <ul aria-label="Localizações em ordem de coleta" className="space-y-1">
                 {localizacoes.map(({ etiqueta, disponivel }, index) => <li key={etiqueta} className="flex flex-wrap items-baseline gap-x-2">
                   <span className={`break-all font-mono font-semibold ${index === 0 ? 'text-xl leading-7' : 'text-sm'}`}>{etiqueta}</span>
-                  {localizacoes.length > 1 && <span className="text-xs tabular-nums">{disponivel == null ? 'Saldo a conferir' : `${formatarQuantidade(disponivel)} disponível`}</span>}
+                  {localizacoes.length > 1 && disponivel != null && <span className="text-xs tabular-nums">{formatarQuantidade(disponivel)} disponível</span>}
                 </li>)}
               </ul>
             ) : <p className={item.bin ? 'break-all font-mono text-xl font-bold leading-7' : 'text-sm font-medium leading-7'}>{item.bin || 'Sem localização'}</p>}

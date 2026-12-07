@@ -22,7 +22,6 @@ type Previa = {
     foto: string | null;
     produtoId: string | null;
     quantity: number;
-    disponivel: number | null;
     separado: number;
     conferido: number;
     locais: string[];
@@ -122,7 +121,7 @@ export function FullImportWizard({ onClose }: { onClose: () => void }) {
                   <ProdutoPrevia item={item} />
                   <div className="break-words text-xs"><span className="font-mono">{item.barcode}</span> · {item.description}</div>
                   <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-                    <div><dt className="text-muted-foreground">Solicitado / disponível</dt><dd className="font-medium tabular-nums">{item.quantity} / {item.disponivel ?? 'A validar'}</dd></div>
+                    <div><dt className="text-muted-foreground">Solicitado</dt><dd className="font-medium tabular-nums">{item.quantity}</dd></div>
                     <div><dt className="text-muted-foreground">Separado / conferido</dt><dd className="font-medium tabular-nums">{item.separado} / {item.conferido}</dd></div>
                     <div className="col-span-2"><dt className="text-muted-foreground">Localização</dt><dd>{item.locais.join(' · ') || '—'}</dd></div>
                   </dl>
@@ -132,13 +131,12 @@ export function FullImportWizard({ onClose }: { onClose: () => void }) {
             </ul>
             <div className="hidden max-h-[52vh] overflow-auto rounded-md border md:block">
               <table className="data-table min-w-[760px]">
-                <thead><tr><th scope="col">Produto</th><th scope="col">Etiqueta Mercado Livre</th><th scope="col" className="text-right">Solicitado</th><th scope="col" className="text-right">Disponível</th><th scope="col" className="text-right">Separado / conferido</th><th scope="col">Localização</th><th scope="col">Situação</th></tr></thead>
+                <thead><tr><th scope="col">Produto</th><th scope="col">Etiqueta Mercado Livre</th><th scope="col" className="text-right">Solicitado</th><th scope="col" className="text-right">Separado / conferido</th><th scope="col">Localização</th><th scope="col">Situação</th></tr></thead>
                 <tbody>{resultado.itens.map(item => (
                   <tr key={JSON.stringify([item.sku, item.barcode])}>
                     <td><ProdutoPrevia item={item} /></td>
                     <td><span className="font-mono text-xs">{item.barcode}</span><p className="max-w-64 text-xs text-muted-foreground">{item.description}</p></td>
                     <td className="text-right tabular-nums">{item.quantity}</td>
-                    <td className="text-right tabular-nums">{item.disponivel ?? 'A validar'}</td>
                     <td className="text-right tabular-nums">{item.separado} / {item.conferido}</td>
                     <td>{item.locais.join(' · ') || '—'}</td>
                     <td><SituacaoPrevia item={item} /></td>

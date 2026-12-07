@@ -4,7 +4,7 @@ O fluxograma S4-F1 orienta a preparação de estoque para o Centro de Distribui�
 
 ## Importação e impressão
 
-O administrador seleciona a empresa e abre **Remessas Full → Nova remessa**. Anexe o TXT ou ZPL original de etiquetas de produto. A prévia usa o SKU para localizar o produto no catálogo da empresa e apresenta a quantidade do comando `^PQ`, o código da etiqueta e os endereços. Divergências de catálogo, composição ou saldo físico impedem a confirmação. A importação conserva os bytes do arquivo. Se houver outra remessa com o mesmo arquivo ou número de envio, a criação de uma nova exige confirmação e justificativa registrada na auditoria.
+O administrador seleciona a empresa e abre **Remessas Full → Nova remessa**. Anexe o TXT ou ZPL original de etiquetas de produto. A prévia usa o SKU para localizar o produto no catálogo da empresa e apresenta a quantidade do comando `^PQ`, o código da etiqueta e os endereços. A confirmação exige uma associação válida no catálogo, uma composição válida para kits e endereços de coleta. A quantidade solicitada vem do arquivo e é conferida na separação, sem exigir contagem prévia no cadastro do produto. A importação conserva os bytes do arquivo. Se houver outra remessa com o mesmo arquivo ou número de envio, a criação de uma nova exige confirmação e justificativa registrada na auditoria.
 
 O detalhe da remessa permite selecionar etiquetas de produto para enviar à impressora da empresa e baixar o arquivo original. As etiquetas de volume continuam disponíveis no Seller Center quando a preparação dos volumes é concluída. As notificações do Mercado Livre continuam registrando operações de estoque, como recepção no CD. [Diagnóstico do Full](AUDITORIA-NADEL.md)
 

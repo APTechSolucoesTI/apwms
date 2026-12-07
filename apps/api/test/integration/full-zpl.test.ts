@@ -39,7 +39,7 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     await db.insertInto('usuarios').values({ id: userId, nome: 'Teste', email: 'wms@example.test', senha_hash: 'teste' }).execute();
     const produto = await db.insertInto('produtos').values({ empresa_id: empresaId, codigo: 'A-1', nome: 'Produto oficial' }).returning('id').executeTakeFirstOrThrow();
     await db.insertInto('produtos').values({ empresa_id: empresaId, codigo: 'A-1', nome: 'Cadastro excluído', situacao: 'E' }).execute();
-    await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: produto.id, localizacao: 'A01', quantidade: 4, quantidade_validada: true }).execute();
+    await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: produto.id, localizacao: 'A01' }).execute();
     app.addHook('preHandler', async (req) => {
       req.ctx = { empresaId: req.headers['x-test-company'] ? outraEmpresaId : empresaId, userId, papel: 'admin' } as RequestContext;
     });
@@ -60,7 +60,7 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     }
   });
 
-  it('vincula SKU, isola a empresa, preserva os bytes e impede duplicatas concorrentes', async () => {
+  it('confirma e conclui uma remessa sem validar saldo físico no produto, preservando o arquivo e impedindo duplicatas', async () => {
     const prefix = '/api/remessas-full/importacoes/zpl';
     const inspect = await app.inject({ method: 'POST', url: prefix + '/previa', payload });
     expect(inspect.statusCode).toBe(200);
@@ -75,6 +75,8 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     expect((await app.inject({ url: `/api/remessas-full/${id}/etiquetas/original`, headers: { 'x-test-company': 'B' } })).statusCode).toBe(404);
 
     const item = await db.selectFrom('remessa_itens').select('id').where('remessa_id', '=', id).executeTakeFirstOrThrow();
+    const coleta = await app.inject(`/api/separacao/remessa/${id}/itens`);
+    expect(coleta.json().itens).toMatchObject([{ id: item.id, localizacoes: [{ etiqueta: 'A01' }] }]);
     const scan = (etapa: string, operacaoId: string, codigo = 'CODE123') => app.inject({
       method: 'POST', url: `/api/separacao/item/${item.id}/conferir`, payload: { ok: true, operacaoId, etapa, codigo },
     });
@@ -88,5 +90,27 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     expect((await scan('conferir', randomUUID())).json().item.status_item).toBe('conferido');
     expect((await app.inject({ method: 'POST', url: `/api/separacao/remessa/${id}/conferir-final`, payload: { nf_numero: 'QA-123' } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `/api/separacao/remessa/${id}/concluir` })).json().remessa.status_wms).toBe('concluido');
+  });
+
+  it('libera kit mesmo com saldo confirmado menor que o solicitado e exige endereço de coleta do componente', async () => {
+    const [kit, componente] = await db.insertInto('produtos').values([
+      { empresa_id: empresaId, codigo: 'KIT-1', nome: 'Kit', formato: 'E' },
+      { empresa_id: empresaId, codigo: 'PARTE-1', nome: 'Componente' },
+    ]).returning('id').execute();
+    await db.insertInto('produto_composicoes').values({ produto_pai_id: kit!.id, componente_id: componente!.id, quantidade: 2 }).execute();
+    const endereco = await db.insertInto('produto_localizacoes').values({
+      empresa_id: empresaId, produto_id: componente!.id, localizacao: 'B01', quantidade: 1, quantidade_validada: true,
+    }).returning('id').executeTakeFirstOrThrow();
+    const arquivoKit = arquivo.replace('A_2D1', 'KIT-1');
+    const envio = { nomeArquivo: 'Envio-83882261.txt', dados: Buffer.from(arquivoKit).toString('base64') };
+    const prefix = '/api/remessas-full/importacoes/zpl';
+    const previa = () => app.inject({ method: 'POST', url: prefix + '/previa', payload: envio });
+    const confirmar = () => app.inject({ method: 'POST', url: prefix + '/confirmar', payload: { ...envio, operacaoId: randomUUID() } });
+    expect((await previa()).json().itens).toMatchObject([{ status: 'pronto', locais: ['B01'], problemas: [] }]);
+    await db.deleteFrom('produto_localizacoes').where('id', '=', endereco.id).execute();
+    expect((await previa()).json().itens).toMatchObject([{ status: 'divergencia', problemas: ['Sem localização física para Componente.'] }]);
+    expect((await confirmar()).statusCode).toBe(422);
+    await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: componente!.id, localizacao: 'B01' }).execute();
+    expect((await confirmar()).statusCode).toBe(201);
   });
 });
