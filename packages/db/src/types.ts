@@ -329,6 +329,30 @@ export interface EstoqueMovimentos {
   criado_em: Generated<Date>;
 }
 
+export interface EstoqueOperacoesColetor {
+  id: Required<string>;
+  empresa_id: Required<string>;
+  usuario_id: Nullable<string>;
+  produto_id: Required<string>;
+  origem_id: Nullable<string>;
+  destino_id: Required<string>;
+  tipo: Required<'recebimento' | 'armazenagem' | 'movimentacao' | 'inventario'>;
+  status: WithDefault<'aberta' | 'concluida' | 'cancelada'>;
+  contexto: Required<Json>;
+  documento: Nullable<string>;
+  quantidade: Nullable<number>;
+  versao_contagem: Nullable<string>;
+  criado_em: Generated<Date>;
+  concluido_em: Nullable<Date>;
+}
+
+export interface EstoqueLeiturasColetor {
+  operacao_id: Required<string>;
+  etapa: Required<number>;
+  codigo: Required<string>;
+  criado_em: Generated<Date>;
+}
+
 export interface ProdutoSaldos {
   id: Generated<string>;
   empresa_id: Required<string>;
@@ -425,7 +449,18 @@ export interface SchemaMigrations {
   applied_at: Generated<Date>;
 }
 
+export interface ModelosEtiquetas {
+  empresa_id: Required<string>;
+  tipo: Required<'produto' | 'localizacao' | 'full'>;
+  largura_mm: Required<number>;
+  altura_mm: Required<number>;
+  dpi: Required<203 | 300>;
+  simbologia: WithDefault<'qr' | 'code128'>;
+  atualizado_em: Generated<Date>;
+}
+
 export interface DB {
+  modelos_etiquetas: ModelosEtiquetas;
   estoque_locais: EstoqueLocais;
   estoque_bins: EstoqueBins;
   empresas: Empresas;
@@ -439,6 +474,8 @@ export interface DB {
   produto_saldos: ProdutoSaldos;
   produto_imagens: ProdutoImagens;
   estoque_movimentos: EstoqueMovimentos;
+  estoque_operacoes_coletor: EstoqueOperacoesColetor;
+  estoque_leituras_coletor: EstoqueLeiturasColetor;
   mlb_sku_map: MlbSkuMap;
   remessas_full: RemessasFull;
   impressoras_full: ImpressorasFull;

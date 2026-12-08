@@ -77,14 +77,28 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     const item = await db.selectFrom('remessa_itens').select('id').where('remessa_id', '=', id).executeTakeFirstOrThrow();
     const coleta = await app.inject(`/api/separacao/remessa/${id}/itens`);
     expect(coleta.json().itens).toMatchObject([{ id: item.id, localizacoes: [{ etiqueta: 'A01' }] }]);
-    const scan = (etapa: string, operacaoId: string, codigo = 'CODE123') => app.inject({
-      method: 'POST', url: `/api/separacao/item/${item.id}/conferir`, payload: { ok: true, operacaoId, etapa, codigo },
-    });
-    expect((await scan('separar', randomUUID(), 'ERRADO')).statusCode).toBe(422);
+    const scan = async (etapa: string, operacaoId: string, dados: Record<string, unknown> = {}, versao?: string) => {
+      const { atualizado_em } = await db.selectFrom('remessa_itens').select('atualizado_em').where('id', '=', item.id).executeTakeFirstOrThrow();
+      return app.inject({ method: 'POST', url: `/api/separacao/item/${item.id}/conferir`,
+        payload: { ok: true, operacaoId, etapa, codigo: 'CODE123', localizacao: etapa === 'separar' ? 'A01' : undefined,
+          atualizadoEm: versao ?? atualizado_em.toISOString(), ...dados } });
+    };
+    expect((await scan('separar', randomUUID(), { codigo: 'ERRADO' })).json().code).toBe('etiqueta_incorreta');
+    expect((await scan('separar', randomUUID(), { localizacao: 'ERRADA' })).json().code).toBe('localizacao_incorreta');
+    expect((await scan('separar', randomUUID(), { codigo: undefined, manual: true })).json().code).toBe('leitura_obrigatoria');
     expect((await scan('conferir', randomUUID())).statusCode).toBe(409);
     const operacao = randomUUID();
-    const leituras = await Promise.all([scan('separar', operacao), scan('separar', operacao)]);
+    const { atualizado_em } = await db.selectFrom('remessa_itens').select('atualizado_em').where('id', '=', item.id).executeTakeFirstOrThrow();
+    const versao = atualizado_em.toISOString();
+    const leituras = await Promise.all([scan('separar', operacao, {}, versao), scan('separar', operacao, {}, versao)]);
     expect(leituras.map(r => Number(r.json().item.qtd_coletada))).toEqual([1, 1]);
+    expect((await scan('separar', randomUUID(), {}, versao)).json().code).toBe('item_modificado');
+    const registro = await db.selectFrom('full_leituras').select('entrada').where('item_id', '=', item.id).where('operacao', '=', operacao).executeTakeFirstOrThrow();
+    expect(registro.entrada).toMatchObject({ codigo: 'CODE123', localizacao: 'A01', operadorId: userId });
+    const desfazer = () => app.inject({ method: 'POST', url: `/api/separacao/item/${item.id}/voltar`, payload: { operacaoId: operacao } });
+    expect(Number((await desfazer()).json().item.qtd_coletada)).toBe(0);
+    expect((await desfazer()).statusCode).toBe(409);
+    expect(Number((await scan('separar', randomUUID())).json().item.qtd_coletada)).toBe(1);
     expect(Number((await scan('separar', randomUUID())).json().item.qtd_coletada)).toBe(2);
     expect(Number((await scan('conferir', randomUUID())).json().item.qtd_conferida_zpl)).toBe(1);
     expect((await scan('conferir', randomUUID())).json().item.status_item).toBe('conferido');
@@ -111,6 +125,14 @@ describe.skipIf(!url)('importação Full em PostgreSQL', () => {
     expect((await previa()).json().itens).toMatchObject([{ status: 'divergencia', problemas: ['Sem localização física para Componente.'] }]);
     expect((await confirmar()).statusCode).toBe(422);
     await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: componente!.id, localizacao: 'B01' }).execute();
-    expect((await confirmar()).statusCode).toBe(201);
+    const nova = await confirmar();
+    expect(nova.statusCode).toBe(201);
+    const item = await db.selectFrom('remessa_itens').select(['id', 'atualizado_em']).where('remessa_id', '=', nova.json().id).executeTakeFirstOrThrow();
+    const leituraKit = (evidencia: unknown[]) => app.inject({ method: 'POST', url: `/api/separacao/item/${item.id}/conferir`,
+      payload: { ok: true, etapa: 'separar', operacaoId: randomUUID(), atualizadoEm: item.atualizado_em.toISOString(), codigo: 'CODE123', leiturasComponentes: evidencia } });
+    expect((await leituraKit([])).json().code).toBe('kit_incompleto');
+    expect((await leituraKit([{ codigo: 'KIT-1', localizacao: 'B01' }, { codigo: 'PARTE-1', localizacao: 'B01' }])).json().code).toBe('componente_incorreto');
+    expect((await leituraKit([{ codigo: 'PARTE-1', localizacao: 'ERRADA' }, { codigo: 'PARTE-1', localizacao: 'B01' }])).json().code).toBe('localizacao_incorreta');
+    expect((await leituraKit([{ codigo: 'PARTE-1', localizacao: 'B01' }, { codigo: 'PARTE-1', localizacao: 'B01' }])).statusCode).toBe(200);
   });
 });

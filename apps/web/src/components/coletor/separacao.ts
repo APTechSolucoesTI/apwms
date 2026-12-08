@@ -1,6 +1,6 @@
 type Quantidade = number | string;
 
-export type LocalizacaoColeta = { etiqueta: string; disponivel: number | null; ordem_coleta: number | null };
+export type LocalizacaoColeta = { etiqueta: string; codigo?: string | null; disponivel: number | null; ordem_coleta: number | null };
 
 export type ComponenteKit = {
   id: string;
@@ -13,12 +13,14 @@ export type ComponenteKit = {
 
 export type ItemSeparacao = {
   id: string;
+  produto_id?: string | null;
   sku: string | null;
   mlb_id: string | null;
   inventory_id: string | null;
   titulo: string | null;
   ean: string | null;
   codigo_etiqueta_ml?: string | null;
+  codigo_catalogo?: string | null;
   qtd_conferida_zpl?: Quantidade | null;
   qtd_confirmada: Quantidade;
   qtd_coletada: Quantidade;
@@ -34,7 +36,8 @@ export type ItemSeparacao = {
 
 export type ProgressoItem = Pick<ItemSeparacao, 'id' | 'status_item' | 'qtd_confirmada' | 'qtd_coletada'>;
 export type AtualizacaoItem = Pick<ItemSeparacao, 'id' | 'status_item' | 'qtd_coletada' | 'qtd_conferida_zpl' | 'atualizado_em'>;
-export type RegistroSeparacao = { ok: boolean; qtdColetada?: number; observacao?: string; codigo?: string; manual?: boolean; componentes?: Record<string, number> };
+export type LeituraComponente = { codigo: string; localizacao?: string };
+export type RegistroSeparacao = { ok: boolean; qtdColetada?: number; observacao?: string; codigo?: string; localizacao?: string; leiturasComponentes?: LeituraComponente[] };
 
 export const formatarQuantidade = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 6 }).format;
 

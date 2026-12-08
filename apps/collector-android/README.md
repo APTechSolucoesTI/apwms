@@ -5,9 +5,9 @@ O aplicativo abre o coletor do WMS em `https://apwms.aptechinfo.app.br/coletor`.
 ## Instalação e teste no coletor
 
 1. Copie o APK assinado para o coletor e abra-o. Se o Android solicitar, permita a instalação pelo aplicativo de arquivos utilizado para abrir o APK. Outra opção é `adb install -r APWms-Coletor.apk` com depuração USB autorizada.
-2. Abra **WMS Nadel Coletor**, entre no WMS e selecione a empresa e a remessa de teste.
-3. No equipamento, configure o leitor integrado como **Keyboard Wedge**, **Teclado** ou **HID**, conforme o fabricante. Selecione **Enter** como sufixo. Esse modo entrega as leituras ao campo de separação como digitação, sem pedir acesso à câmera.
-4. Faça uma leitura válida, uma leitura incorreta e duas leituras consecutivas do mesmo item. Confira o som, o resultado visual e as quantidades. Para testar retomada, desconecte a rede após uma leitura, reconecte e reabra a remessa. Confira o progresso no WMS antes de repetir uma leitura cujo resultado ficou incerto.
+2. Abra **WMS Nadel Coletor**, entre no WMS e selecione a empresa. Use **Remessas Full** para separar e conferir ou **Estoque** para receber, armazenar, movimentar e contar.
+3. No equipamento, configure o leitor integrado como **Keyboard Wedge**, **Teclado** ou **HID**, conforme o fabricante. Selecione **Enter** como sufixo. O modo teclado envia as leituras ao campo em foco. O WMS valida código e etapa. Esse modo identifica a entrada como teclas e não informa se vieram do leitor ou de outro teclado físico.
+4. Faça leituras de localização e produto, incluindo um código incorreto. Confira o som, o resultado visual e as quantidades. Para testar retomada, desconecte a rede após uma leitura, reconecte e reabra a operação. Confira o progresso no WMS antes de repetir uma leitura cujo resultado ficou incerto.
 
 ## Compilação no Windows
 

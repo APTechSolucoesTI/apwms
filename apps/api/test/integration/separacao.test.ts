@@ -11,6 +11,8 @@ const empresaId = '10000000-0000-4000-8000-000000000001';
 const outraEmpresaId = '10000000-0000-4000-8000-000000000002';
 const remessaId = '20000000-0000-4000-8000-000000000001';
 const itemId = '30000000-0000-4000-8000-000000000001';
+const produtoId = '40000000-0000-4000-8000-000000000001';
+const operadorId = '50000000-0000-4000-8000-000000000001';
 const remessaUrl = '/api/separacao/remessa/' + remessaId;
 const itemUrl = '/api/separacao/item/' + itemId;
 const schema = 'separacao_' + randomUUID().replaceAll('-', '');
@@ -42,11 +44,15 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
       { id: empresaId, nome: 'Empresa A', slug: 'empresa-a' },
       { id: outraEmpresaId, nome: 'Empresa B', slug: 'empresa-b' },
     ]).execute();
+    await db.insertInto('usuarios').values({ id: operadorId, nome: 'Operador', email: 'coletor-wms@example.test', senha_hash: 'somente-teste' }).execute();
+    await db.insertInto('produtos').values({ id: produtoId, empresa_id: empresaId, codigo: 'TESTE-P', nome: 'Teste' }).execute();
+    await db.insertInto('produto_localizacoes').values({ empresa_id: empresaId, produto_id: produtoId, localizacao: 'A01' }).execute();
 
     app.addHook('preHandler', (req, _reply, done) => {
       req.ctx = {
         empresaId: req.headers['x-test-company'] === 'outra' ? outraEmpresaId : empresaId,
         papel: 'admin',
+        userId: operadorId,
       } as RequestContext;
       done();
     });
@@ -67,13 +73,20 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     add.mockClear();
     emit.mockClear();
     await db.deleteFrom('remessas_full').execute();
+    await db.deleteFrom('auditoria').execute();
     await db.insertInto('remessas_full').values({
       id: remessaId, empresa_id: empresaId, id_remessa_ml: 'TESTE-1',
     }).execute();
     await db.insertInto('remessa_itens').values({
-      id: itemId, remessa_id: remessaId, qtd_solicitada: 2, qtd_confirmada: 2,
+      id: itemId, remessa_id: remessaId, produto_id: produtoId, sku: 'TESTE-P', qtd_solicitada: 2, qtd_confirmada: 2,
     }).execute();
   });
+
+  async function bipar(dados: Record<string, unknown> = {}) {
+    const { atualizado_em } = await db.selectFrom('remessa_itens').select('atualizado_em').where('id', '=', itemId).executeTakeFirstOrThrow();
+    return app.inject({ method: 'POST', url: itemUrl + '/conferir',
+      payload: { ok: true, codigo: `WMS-P:${produtoId}`, localizacao: 'A01', etapa: 'separar', operacaoId: randomUUID(), atualizadoEm: atualizado_em.toISOString(), ...dados } });
+  }
 
   afterAll(async () => {
     await app.close();
@@ -132,11 +145,12 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     expect(response.statusCode).toBe(409);
   });
 
-  it('aplica dois incrementos concorrentes e rejeita o excesso', async () => {
-    const conferir = () => app.inject({ method: 'POST', url: itemUrl + '/conferir', payload: { ok: true } });
-    const respostas = await Promise.all([conferir(), conferir(), conferir()]);
-
-    expect(respostas.map((resposta) => resposta.statusCode).sort()).toEqual([200, 200, 409]);
+  it('rejeita confirmações concorrentes de uma versão e mantém novas leituras possíveis', async () => {
+    const { atualizado_em } = await db.selectFrom('remessa_itens').select('atualizado_em').where('id', '=', itemId).executeTakeFirstOrThrow();
+    const dados = { atualizadoEm: atualizado_em.toISOString() };
+    const respostas = await Promise.all([bipar(dados), bipar(dados), bipar(dados)]);
+    expect(respostas.map((resposta) => resposta.statusCode).sort()).toEqual([200, 409, 409]);
+    expect((await bipar()).statusCode).toBe(200);
     const saldo = await db.selectFrom('remessa_itens').select(['qtd_coletada', 'status_item']).executeTakeFirstOrThrow();
     expect(Number(saldo.qtd_coletada)).toBe(2);
     expect(saldo.status_item).toBe('conferido');
@@ -147,7 +161,7 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
     const erro = await app.inject({ method: 'POST', url: itemUrl + '/conferir', payload: { ok: false } });
     expect(erro.json().item.status_item).toBe('erro');
 
-    const resposta = await app.inject({ method: 'POST', url: itemUrl + '/conferir', payload: { ok: true } });
+    const resposta = await bipar({ etapa: 'conferir' });
 
     expect(resposta.statusCode).toBe(200);
     expect(resposta.json().item.status_item).toBe('conferido');
@@ -155,11 +169,7 @@ describe.skipIf(!url)('proteções nas rotas de separação', () => {
   });
 
   it('registra a observação com a quantidade e a remessa na mesma conferência', async () => {
-    const resposta = await app.inject({
-      method: 'POST',
-      url: itemUrl + '/conferir',
-      payload: { ok: true, qtd_coletada: 1, observacao: '  Bobina medida e identificada.  ' },
-    });
+    const resposta = await bipar({ observacao: '  Bobina medida e identificada.  ' });
     expect(resposta.statusCode).toBe(200);
     const registro = await db.selectFrom('auditoria')
       .select(['empresa_id', 'acao', 'entidade_id', 'metadados'])

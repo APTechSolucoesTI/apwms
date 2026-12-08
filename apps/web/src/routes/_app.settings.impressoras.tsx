@@ -89,7 +89,7 @@ function FullPrintersSettings() {
     <div className="space-y-5">
       <header>
         <h1 className="text-3xl font-bold tracking-tight">Impressoras</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Configure as impressoras de etiquetas da empresa selecionada.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Para imprimir em uma impressora instalada, use o botão de impressão em Produtos, Localizações ou Remessas Full. Cadastre uma impressora aqui se precisar enviar ZPL diretamente pela fila da empresa.</p>
       </header>
       {authError && <p className="text-sm text-danger-fg" role="alert">{authError.message}</p>}
       {!me && !authError && <p className="text-sm text-muted-foreground" role="status">Verificando seu acesso…</p>}
@@ -98,8 +98,8 @@ function FullPrintersSettings() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle>Agente Windows</CardTitle>
-              <CardDescription>Instale no computador conectado à impressora. O agente recebe trabalhos do WMS quando estiver em execução.</CardDescription>
+              <CardTitle>Fila de impressão direta por ZPL</CardTitle>
+              <CardDescription>Opcional. O agente Windows recebe os trabalhos da fila e envia o ZPL para a impressora.</CardDescription>
             </CardHeader>
             <CardContent>
               <Button asChild variant="outline">

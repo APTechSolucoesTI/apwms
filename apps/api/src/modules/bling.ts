@@ -832,6 +832,9 @@ export function registerBling(app: FastifyInstance, r: Resources) {
 
     return r.db.transaction().execute(async (trx) => {
       const produto = await bloquearProduto(trx, empresaId, id);
+      if (b.quantidade !== undefined || b.quantidade_reservada !== undefined) {
+        throw new ApiError(409, 'saldo_exige_coletor', 'Use o coletor para registrar a contagem ou movimentar o estoque da localização.');
+      }
       const agora = new Date();
       const posicoes = trx
         .selectFrom('produto_localizacoes')
@@ -841,7 +844,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         ? await trx.selectFrom('estoque_bins as bin')
           .innerJoin('estoque_locais as local', (join) => join.onRef('local.id', '=', 'bin.local_id')
             .onRef('local.empresa_id', '=', 'bin.empresa_id'))
-          .select(['bin.id', 'bin.codigo'])
+          .select(['bin.id', 'bin.codigo', 'bin.etiqueta'])
           .where('bin.id', '=', b.bin_id).where('bin.empresa_id', '=', empresaId)
           .where('bin.ativo', '=', true).where('local.ativo', '=', true)
           .executeTakeFirst()
@@ -853,6 +856,10 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       const vinculando = Boolean(posicao && bin && !posicao.bin_id);
       if (posicao && trocando && (Number(posicao.quantidade) !== 0 || Number(posicao.quantidade_reservada) !== 0)) {
         throw new ApiError(409, 'posicao_com_estoque', 'Transfira o saldo e libere as reservas antes de trocar a localização.');
+      }
+      if (posicao && bin && vinculando && (Number(posicao.quantidade) !== 0 || Number(posicao.quantidade_reservada) !== 0) &&
+        ![bin.codigo, bin.etiqueta].some(valor => valor?.trim().toLowerCase() === posicao.localizacao.trim().toLowerCase())) {
+        throw new ApiError(409, 'posicao_com_estoque', 'Associe o endereço já registrado nesta posição. Para mover o saldo, use o coletor.');
       }
       if (posicao && bin && (trocando || vinculando)) {
         const destinoOcupado = await posicoes.select('id').where('id', '<>', posicao.id)
@@ -876,7 +883,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
         if (!deposito) throw new ApiError(404, 'not_found', 'Depósito não encontrado.');
       }
 
-      const existentes = posicoes.select(['id', 'quantidade', 'quantidade_reservada', 'quantidade_validada', 'observacao', 'principal', 'origem']);
+      const existentes = posicoes.select(['id', 'observacao', 'principal', 'origem']);
       const porEnderecoLegado = existentes.where('localizacao', '=', localizacao)
         .where('deposito_id', depositoId ? '=' : 'is', depositoId);
       const existente = posicao ?? (bin
@@ -885,22 +892,7 @@ export function registerBling(app: FastifyInstance, r: Resources) {
       if (bin && !existente && await porEnderecoLegado.executeTakeFirst()) {
         throw new ApiError(409, 'estoque_localizacao_legada', 'Vincule a localização na posição existente para preservar o saldo atual.');
       }
-      const quantidadeAnterior = Number(existente?.quantidade ?? 0);
-      const reservadaAnterior = Number(existente?.quantidade_reservada ?? 0);
-      const quantidade = b.quantidade ?? quantidadeAnterior;
-      const reservada = b.quantidade_reservada ?? reservadaAnterior;
-      if (reservada > quantidade) {
-        throw new ApiError(
-          409,
-          'quantidade_reservada_excedida',
-          'A quantidade da posição precisa cobrir o total reservado.',
-        );
-      }
-
       const valores = {
-        quantidade,
-        quantidade_reservada: reservada,
-        quantidade_validada: b.quantidade !== undefined || (existente?.quantidade_validada ?? false),
         observacao: b.observacao === undefined ? (existente?.observacao ?? null) : b.observacao,
         atualizado_em: agora,
         origem: trocando ? 'wms' : (existente?.origem ?? 'wms'),
@@ -939,38 +931,6 @@ export function registerBling(app: FastifyInstance, r: Resources) {
           : undefined;
       if (!principal) {
         await definirPosicaoPrincipal(trx, empresaId, id, { id: posicaoId, localizacao }, agora);
-      }
-
-      const ajusteQuantidade = quantidade - quantidadeAnterior;
-      const ajusteReserva = reservada - reservadaAnterior;
-      if (ajusteQuantidade !== 0 || ajusteReserva !== 0) {
-        const movimentos = [];
-        const base = {
-          empresa_id: empresaId,
-          integracao_id: produto.integracao_id,
-          produto_id: id,
-          localizacao_id: posicaoId,
-          deposito_id: depositoId,
-          localizacao_destino: localizacao,
-          saldo_resultante: quantidade,
-          observacao: valores.observacao ?? 'Ajuste manual de localização',
-          origem: 'wms',
-        };
-        if (ajusteQuantidade !== 0) {
-          movimentos.push({
-            ...base,
-            tipo: 'ajuste',
-            quantidade: sql<number>`${quantidade}::numeric - ${quantidadeAnterior}::numeric`,
-          });
-        }
-        if (ajusteReserva !== 0) {
-          movimentos.push({
-            ...base,
-            tipo: ajusteReserva > 0 ? 'reserva' : 'liberacao',
-            quantidade: sql<number>`abs(${reservada}::numeric - ${reservadaAnterior}::numeric)`,
-          });
-        }
-        await trx.insertInto('estoque_movimentos').values(movimentos).execute();
       }
 
       return { ok: true, id: posicaoId };
@@ -1051,11 +1011,14 @@ export function registerBling(app: FastifyInstance, r: Resources) {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const { limite } = z.object({ limite: z.coerce.number().int().min(1).max(100).default(50) }).parse(req.query);
     const movimentos = await r.db
-      .selectFrom('estoque_movimentos')
-      .selectAll()
-      .where('produto_id', '=', id)
-      .where('empresa_id', '=', c.empresaId)
-      .orderBy('criado_em', 'desc')
+      .selectFrom('estoque_movimentos as movimento')
+      .leftJoin('usuarios as operador', 'operador.id', 'movimento.usuario_id')
+      .selectAll('movimento')
+      .select('operador.nome as operador')
+      .where('movimento.produto_id', '=', id)
+      .where('movimento.empresa_id', '=', c.empresaId)
+      .orderBy('movimento.criado_em', 'desc')
+      .orderBy('movimento.id', 'desc')
       .limit(limite)
       .execute();
     return { movimentos };

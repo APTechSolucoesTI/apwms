@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   CircleAlert,
   Save,
+  Printer,
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,6 +26,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { meQuery } from '@/lib/auth';
 import { PainelLocalizacoes } from '@/components/produtos/painel-localizacoes';
+import { EstudioEtiquetas } from '@/components/etiquetas/estudio-etiquetas';
 
 export const Route = createFileRoute('/_app/produtos_/$id')({
   component: ProdutoDetalhePage,
@@ -32,6 +34,18 @@ export const Route = createFileRoute('/_app/produtos_/$id')({
 
 type Aba = 'geral' | 'estoque' | 'anuncios' | 'integracao';
 type ProdutoRelacionado = { id: string; codigo: string; nome: string; nome_variacao_bling: string | null };
+type Movimento = {
+  id: string; tipo: string; quantidade: number | string; criado_em: string; operador: string | null;
+  localizacao_origem: string | null; localizacao_destino: string | null; documento: string | null;
+  observacao: string | null; origem_id: string | null;
+};
+
+const nomesMovimentos: Record<string, string> = {
+  entrada: 'Entrada', saida: 'Saída', ajuste: 'Ajuste', transferencia: 'Transferência',
+  recebimento: 'Recebimento', armazenagem: 'Armazenagem', movimentacao: 'Movimentação', inventario: 'Inventário',
+  reserva: 'Reserva', liberacao: 'Liberação de reserva',
+};
+const formatarMovimento = new Intl.NumberFormat('pt-BR', { signDisplay: 'exceptZero', maximumFractionDigits: 3 }).format;
 
 const ABAS: { chave: Aba; titulo: string; icone: typeof Package }[] = [
   { chave: 'geral', titulo: 'Geral', icone: Package },
@@ -44,6 +58,7 @@ function ProdutoDetalhePage() {
   const { id } = useParams({ from: '/_app/produtos_/$id' });
   const queryClient = useQueryClient();
   const [aba, setAba] = useState<Aba>('geral');
+  const [imprimir, setImprimir] = useState(false);
   const [mensagem, setMensagem] = useState<string | null>(null);
   const [diagnostico, setDiagnostico] = useState<Record<string, unknown> | null>(null);
   const { data: usuario } = useQuery(meQuery);
@@ -62,9 +77,9 @@ function ProdutoDetalhePage() {
     enabled: !isPending,
   });
 
-  const { data: movimentos } = useQuery({
-    queryKey: ['produto-movimentos', id],
-    queryFn: async () => api<any>(`/api/produtos/${id}/movimentos`),
+  const movimentos = useQuery({
+    queryKey: ['produto-movimentos', id, usuario?.empresa_id],
+    queryFn: ({ signal }) => api<{ movimentos: Movimento[] }>(`/api/produtos/${id}/movimentos`, { signal }),
     enabled: !isPending && aba === 'estoque',
   });
 
@@ -110,6 +125,7 @@ function ProdutoDetalhePage() {
 
   return (
     <div className="space-y-5">
+      {imprimir && <EstudioEtiquetas tipo="produto" itens={[{ id, codigo: produto.codigo, descricao: produto.nome }]} fechar={() => setImprimir(false)} />}
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -155,7 +171,10 @@ function ProdutoDetalhePage() {
           </div>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {produto.situacao === 'A' && !produto.excluido_bling_em && <Button type="button" variant="outline" size="sm" onClick={() => setImprimir(true)}>
+            <Printer className="size-4" aria-hidden="true" /> Etiqueta
+          </Button>}
           <Button
             variant="outline"
             size="sm"
@@ -442,7 +461,8 @@ function ProdutoDetalhePage() {
       {/* ---------------- ESTOQUE ---------------- */}
       {aba === 'estoque' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <PainelLocalizacoes key={id} produtoId={id} empresaId={usuario?.empresa_id} edicao={podeEditarPosicao} />
+          <PainelLocalizacoes key={id} produtoId={id} empresaId={usuario?.empresa_id} edicao={podeEditarPosicao}
+            podeContar={podeEditarPosicao || usuario?.papel === 'operador'} />
 
           <Card>
             <CardHeader>
@@ -453,34 +473,30 @@ function ProdutoDetalhePage() {
               <CardDescription>Entradas, saídas e ajustes deste produto.</CardDescription>
             </CardHeader>
             <CardContent>
-              {movimentos?.movimentos?.length ? (
+              {movimentos.isPending ? <p role="status" className="text-sm text-muted-foreground">Carregando movimentações…</p>
+                : movimentos.isError ? <div role="alert" className="space-y-2 text-sm text-danger-fg">
+                  <p>Não foi possível carregar as movimentações.</p>
+                  <Button variant="outline" size="sm" onClick={() => void movimentos.refetch()}>Tentar novamente</Button>
+                </div> : movimentos.data.movimentos.length ? (
                 <ul className="space-y-2">
-                  {movimentos.movimentos.map((mov: any) => (
+                  {movimentos.data.movimentos.map((mov) => (
                     <li
                       key={mov.id}
                       className="flex items-start justify-between gap-3 rounded-lg border border-border p-3 text-sm"
                     >
                       <div className="min-w-0">
                         <div className="font-medium">
-                          {mov.tipo === 'entrada'
-                            ? 'Entrada'
-                            : mov.tipo === 'saida'
-                              ? 'Saída'
-                              : mov.tipo === 'ajuste'
-                                ? 'Ajuste'
-                                : mov.tipo === 'transferencia'
-                                  ? 'Transferência'
-                                  : mov.tipo}
+                          {(mov.origem_id?.startsWith('coletor:') && mov.observacao && nomesMovimentos[mov.observacao]) || nomesMovimentos[mov.tipo] || mov.tipo}
                         </div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
-                          {mov.localizacao_destino ?? mov.localizacao_origem ?? '—'}
+                          {[mov.localizacao_origem, mov.localizacao_destino].filter(Boolean).join(' → ') || '—'}
                           {mov.documento && ` · ${mov.documento}`}
                         </div>
+                        {mov.operador && <p className="mt-0.5 text-xs text-muted-foreground">{mov.operador}</p>}
                       </div>
                       <div className="shrink-0 text-right">
-                        <div className="font-semibold">
-                          {mov.tipo === 'saida' ? '-' : '+'}
-                          {Number(mov.quantidade)}
+                        <div className="font-semibold tabular-nums">
+                          {formatarMovimento(mov.tipo === 'saida' ? -Math.abs(Number(mov.quantidade)) : Number(mov.quantidade))}
                         </div>
                         <div className="text-[11px] text-muted-foreground">
                           {new Date(mov.criado_em).toLocaleString('pt-BR')}

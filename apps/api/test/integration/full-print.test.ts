@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError, type RequestContext } from '../../src/authz/context.js';
 import { registerFullPrinting } from '../../src/modules/full-print.js';
+import { registerModelosEtiquetas } from '../../src/modules/modelos-etiquetas.js';
 import type { Resources } from '../../src/modules/resources.js';
 
 const databaseUrl = process.env.WMS_FULL_TEST_DATABASE_URL;
@@ -40,13 +41,14 @@ describe.skipIf(!databaseUrl)('impressão Full em PostgreSQL', () => {
       id: remessaId, empresa_id: empresaId, id_remessa_ml: 'envio-teste', zpl_original: Buffer.from(block),
     }).execute();
     app.addHook('preHandler', async (req) => {
-      req.ctx = { empresaId: req.headers['x-test-company'] ? outraEmpresaId : empresaId, userId, papel: 'admin' } as RequestContext;
+      req.ctx = { empresaId: req.headers['x-test-company'] ? outraEmpresaId : empresaId, userId, papel: req.headers['x-test-operator'] ? 'operador' : 'admin' } as RequestContext;
     });
     app.setErrorHandler((error, _req, reply) => {
       if (error instanceof ApiError) return reply.code(error.statusCode).send({ code: error.code });
       return reply.send(error);
     });
     registerFullPrinting(app, { db } as Resources);
+    registerModelosEtiquetas(app, db);
   }, 30_000);
 
   afterAll(async () => {
@@ -59,6 +61,9 @@ describe.skipIf(!databaseUrl)('impressão Full em PostgreSQL', () => {
   });
 
   it('envia o ZPL oficial parcial uma vez, isola empresas e registra o resultado', async () => {
+    const visualizar = '/api/remessas-full/' + remessaId + '/etiquetas';
+    expect((await app.inject(visualizar)).json()).toMatchObject({ blocks: [{ zpl: block }], totalQuantity: 4 });
+    expect((await app.inject({ url: visualizar, headers: { 'x-test-company': 'B' } })).statusCode).toBe(404);
     const create = await app.inject({
       method: 'POST', url: '/api/impressoras',
       payload: { nome: 'Zebra Estoque', modo: 'rede', destino: '192.168.3.41' },
@@ -98,5 +103,17 @@ describe.skipIf(!databaseUrl)('impressão Full em PostgreSQL', () => {
     expect((await claim()).json()).toMatchObject({ id: reprint.json().id, zpl: job.zpl });
     expect((await app.inject(imprimir)).json()).toEqual(expect.arrayContaining([expect.objectContaining({ id: reprint.json().id, reimpressao_de: job.id })]));
     expect((await db.selectFrom('remessas_full').select('zpl_original').where('id', '=', remessaId).executeTakeFirst())?.zpl_original).toEqual(Buffer.from(block));
+  });
+
+  it('persiste o modelo por empresa e impede alteração pelo operador', async () => {
+    const url = '/api/etiquetas/modelos/produto';
+    const formato = { largura_mm: 70, altura_mm: 40, dpi: 300, simbologia: 'code128' };
+    const operador = { 'x-test-operator': '1' };
+    expect((await app.inject({ url, headers: operador })).json()).toMatchObject({ largura_mm: 60, dpi: 203, simbologia: 'qr' });
+    expect((await app.inject({ method: 'PUT', url, payload: formato, headers: operador })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url, payload: formato })).json()).toEqual(formato);
+    expect((await app.inject({ url, headers: operador })).json()).toEqual(formato);
+    expect((await app.inject({ url, headers: { 'x-test-company': 'B' } })).json()).toMatchObject({ largura_mm: 60, dpi: 203, simbologia: 'qr' });
+    expect(await db.selectFrom('auditoria').select('acao').where('empresa_id', '=', empresaId).where('acao', '=', 'etiqueta.modelo_atualizado').execute()).toHaveLength(1);
   });
 });

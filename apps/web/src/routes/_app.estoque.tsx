@@ -12,6 +12,8 @@ import { Label } from '@/components/ui/label';
 import { api } from '@/lib/api';
 import { meQuery } from '@/lib/auth';
 import { ProdutosDaLocalizacao, ProdutosSemLocalizacao } from '@/components/estoque-produtos-localizacao';
+import { EstudioEtiquetas } from '@/components/etiquetas/estudio-etiquetas';
+import type { ItemEtiqueta } from '@/lib/etiquetas';
 
 export const Route = createFileRoute('/_app/estoque')({ component: EstoquePage });
 
@@ -36,35 +38,6 @@ function caminho(id: string | null, locais: Map<string, Local>) {
   return partes.join(' / ');
 }
 
-async function imprimir(localizacao: Localizacao, local: string) {
-  const janela = window.open('', '_blank', 'width=500,height=600');
-  if (!janela) return toast.error('Permita a abertura da janela para imprimir a etiqueta.');
-  janela.opener = null;
-  const doc = janela.document;
-  const etiqueta = localizacao.etiqueta ?? localizacao.codigo;
-  doc.title = 'Etiqueta da localização ' + etiqueta;
-  const style = doc.createElement('style');
-  style.textContent = 'body{font:14px system-ui;margin:20px;color:#111827;background:white} h1,p{margin:0 0 8px} img{display:block;width:40mm;height:40mm} @media print{body{margin:0} button{display:none}}';
-  const titulo = doc.createElement('h1');
-  titulo.textContent = etiqueta;
-  const contexto = doc.createElement('p');
-  contexto.textContent = local;
-  const qr = doc.createElement('img');
-  qr.alt = 'QR Code da etiqueta ' + etiqueta;
-  const botao = doc.createElement('button');
-  botao.textContent = 'Imprimir';
-  botao.onclick = () => janela.print();
-  doc.head.append(style);
-  doc.body.append(titulo, contexto, qr, botao);
-  try {
-    const qrcode = await import('qrcode');
-    qr.src = await qrcode.toDataURL(etiqueta, { width: 420, errorCorrectionLevel: 'M' });
-  } catch {
-    janela.close();
-    toast.error('Não foi possível gerar o QR Code da etiqueta.');
-  }
-}
-
 function EstoquePage() {
   const cache = useQueryClient();
   const { data: me } = useQuery(meQuery);
@@ -79,6 +52,8 @@ function EstoquePage() {
   const [vinculo, setVinculo] = useState('');
   const [pageSize, setPageSize] = useState(10);
   const [page, setPage] = useState(1);
+  const [selecaoImpressao, setSelecaoImpressao] = useState({ pagina: '', ids: [] as string[] });
+  const [loteImpressao, setLoteImpressao] = useState<ItemEtiqueta[]>();
 
   const locais = useQuery({
     queryKey: ['estoque-locais'],
@@ -96,6 +71,13 @@ function EstoquePage() {
     enabled: tab === 'localizacoes',
     placeholderData: (anterior) => anterior,
   });
+  const paginaImpressao = `${me?.empresa_id ?? ''}:${params}`;
+  const selecionadas = selecaoImpressao.pagina === paginaImpressao ? selecaoImpressao.ids : [];
+  const imprimiveis = localizacoes.data?.bins.filter((item) => item.ativo) ?? [];
+  const itensImpressao = imprimiveis.filter((item) => selecionadas.includes(item.id));
+  const imprimir = (itens: Localizacao[]) => setLoteImpressao(itens.map((item) => ({
+    id: item.id, codigo: item.etiqueta ?? item.codigo, descricao: caminho(item.local_id, mapa),
+  })));
 
   const paginas = Math.max(1, Math.ceil((localizacoes.data?.total ?? 0) / (localizacoes.data?.pageSize ?? 10)));
   useEffect(() => {
@@ -153,6 +135,7 @@ function EstoquePage() {
           </Button>
         )}
       />
+      {loteImpressao && <EstudioEtiquetas tipo="localizacao" itens={loteImpressao} fechar={() => setLoteImpressao(undefined)} />}
       <nav aria-label="Cadastros do estoque" className="flex flex-wrap gap-2 border-b border-border pb-2">
         <Button variant={tabLocalizacoes ? 'secondary' : 'ghost'} className="min-h-11" aria-pressed={tabLocalizacoes} onClick={() => mudaAba('localizacoes')}>Localizações</Button>
         <Button variant={tab === 'locais' ? 'secondary' : 'ghost'} className="min-h-11" aria-pressed={tab === 'locais'} onClick={() => mudaAba('locais')}>Locais de estoque</Button>
@@ -243,8 +226,20 @@ function EstoquePage() {
               <Button size="icon" variant="outline" aria-label="Próxima página" disabled={page >= paginas || localizacoes.isFetching} onClick={() => setPage(page + 1)}><ChevronRight className="size-4" /></Button>
             </div>
           </nav>
+          {imprimiveis.length > 0 && !localizacoes.isFetching && <div className="flex flex-wrap items-center gap-2">
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="size-4 accent-primary" checked={itensImpressao.length === imprimiveis.length}
+                ref={(elemento) => { if (elemento) elemento.indeterminate = itensImpressao.length > 0 && itensImpressao.length < imprimiveis.length; }}
+                onChange={(evento) => setSelecaoImpressao({ pagina: paginaImpressao, ids: evento.target.checked ? imprimiveis.map(({ id }) => id) : [] })} />
+              Selecionar localizações ativas desta página
+            </label>
+            {!!itensImpressao.length && <Button size="sm" variant="outline" onClick={() => imprimir(itensImpressao)}><Printer className="size-4" aria-hidden="true" /> Imprimir selecionadas ({itensImpressao.length})</Button>}
+          </div>}
           {localizacoes.data.bins.length ? <ul className="divide-y rounded-lg border border-border bg-card shadow-card">
             {localizacoes.data.bins.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-3 p-3 hover:bg-muted/40">
+              <input type="checkbox" className="size-4 accent-primary" aria-label={'Selecionar localização ' + (item.etiqueta ?? item.codigo)}
+                disabled={!item.ativo || localizacoes.isFetching} checked={selecionadas.includes(item.id)}
+                onChange={(evento) => setSelecaoImpressao({ pagina: paginaImpressao, ids: evento.target.checked ? [...selecionadas, item.id] : selecionadas.filter((id) => id !== item.id) })} />
               <div className="min-w-0 flex-1 basis-44">
                 <p className="break-words font-mono text-sm font-semibold">{item.etiqueta ?? item.codigo}</p>
                 <p className="break-words text-xs text-muted-foreground">{caminho(item.local_id, mapa)} · Ordem {item.ordem_coleta}{item.capacidade != null && ` · Capacidade ${numero.format(item.capacidade)}`}</p>
@@ -256,7 +251,7 @@ function EstoquePage() {
                 {podeEditar
                   ? <Button size="sm" variant="ghost" disabled={alterarSituacao.isPending} aria-label={item.ativo ? 'Desativar localização ' + (item.etiqueta ?? item.codigo) : 'Ativar localização ' + (item.etiqueta ?? item.codigo)} onClick={() => alterarSituacao.mutate(item)}><Badge variant={item.ativo ? 'success' : 'neutral'}>{item.ativo ? 'Ativa' : 'Inativa'}</Badge></Button>
                   : <Badge variant={item.ativo ? 'success' : 'neutral'}>{item.ativo ? 'Ativa' : 'Inativa'}</Badge>}
-                <Button size="icon" variant="ghost" aria-label={'Imprimir etiqueta ' + (item.etiqueta ?? item.codigo)} onClick={() => void imprimir(item, caminho(item.local_id, mapa))}><Printer className="size-4" /></Button>
+                {item.ativo && <Button size="icon" variant="ghost" aria-label={'Imprimir etiqueta ' + (item.etiqueta ?? item.codigo)} disabled={localizacoes.isFetching} onClick={() => imprimir([item])}><Printer className="size-4" aria-hidden="true" /></Button>}
                 {podeEditar && <Button size="icon" variant="ghost" aria-label={'Editar localização ' + (item.etiqueta ?? item.codigo)} onClick={() => abreEdicao({ tipo: 'localizacao', item })}><Pencil className="size-4" /></Button>}
               </div>
             </li>)}

@@ -147,14 +147,15 @@ describe.skipIf(!databaseUrl)('alterações de posições WMS com PostgreSQL', (
     expect(respostaFilha.json().produto_pai).toMatchObject({ id: pai!.id, codigo: 'PAI' });
   });
 
-  it('impede diminuir a quantidade abaixo da reserva existente ou remover posição reservada', async () => {
+  it('impede contagem física pelo cadastro e remoção de posição reservada', async () => {
     const ajustar = await app.inject({
       method: 'POST',
       url,
-      payload: { localizacao: 'BIN-1', quantidade: 2 },
+      payload: { posicaoId, quantidade: 10 },
     });
     const excluir = await app.inject({ method: 'DELETE', url: `${url}/${posicaoId}` });
     expect(ajustar.statusCode).toBe(409);
+    expect(ajustar.json()).toEqual({ code: 'saldo_exige_coletor' });
     expect(excluir.statusCode).toBe(409);
     const posicao = await db
       .selectFrom('produto_localizacoes')

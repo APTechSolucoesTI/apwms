@@ -17,7 +17,10 @@ import {
   Boxes,
   Link2,
   MapPin,
+  Printer,
 } from 'lucide-react';
+import { EstudioEtiquetas } from '@/components/etiquetas/estudio-etiquetas';
+import type { ItemEtiqueta } from '@/lib/etiquetas';
 import { api } from '@/lib/api';
 import { PageHeading } from '@/components/layout/page-heading';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -103,6 +106,8 @@ function ProdutosPage() {
     COLUNAS.map((c) => c.chave).filter((c) => c !== 'imagem'),
   );
   const [mostrarColunas, setMostrarColunas] = useState(false);
+  const [selecaoImpressao, setSelecaoImpressao] = useState({ pagina: '', ids: [] as string[] });
+  const [loteImpressao, setLoteImpressao] = useState<ItemEtiqueta[]>();
 
   const { data: integracao } = useQuery({
     queryKey: ['integracao-bling'],
@@ -178,6 +183,11 @@ function ProdutosPage() {
 
   const visivel = (chave: ChaveColuna) => colunas.includes(chave);
   const totalPaginas = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
+  const paginaImpressao = `${usuario?.empresa_id ?? ''}:${params}`;
+  const selecionados = selecaoImpressao.pagina === paginaImpressao ? selecaoImpressao.ids : [];
+  const imprimiveis = data?.items.filter((produto) => produto.situacao === 'A' && !produto.excluido_bling_em) ?? [];
+  const itensImpressao = imprimiveis.filter((produto) => selecionados.includes(produto.id));
+  const abrirImpressao = (produtos: Produto[]) => setLoteImpressao(produtos.map(({ id, codigo, nome }) => ({ id, codigo, descricao: nome })));
 
   return (
     <div className="mx-auto max-w-[90rem] space-y-5">
@@ -213,6 +223,7 @@ function ProdutosPage() {
           </div>
         }
       />
+      {loteImpressao && <EstudioEtiquetas tipo="produto" itens={loteImpressao} fechar={() => setLoteImpressao(undefined)} />}
 
       {/* Personalização de colunas */}
       {mostrarColunas && (
@@ -469,10 +480,21 @@ function ProdutosPage() {
               )}
             </div>
           ) : (
+            <div className="space-y-2">
+            {itensImpressao.length > 0 && !isFetching && <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => abrirImpressao(itensImpressao)}><Printer className="size-4" aria-hidden="true" /> Imprimir selecionados ({itensImpressao.length})</Button>
+              <Button size="sm" variant="ghost" onClick={() => setSelecaoImpressao({ pagina: paginaImpressao, ids: [] })}>Limpar seleção</Button>
+            </div>}
             <div className="max-h-[calc(100dvh-16rem)] overflow-auto rounded-md border" tabIndex={0} aria-label="Tabela do catálogo com rolagem">
               <table className="data-table min-w-[46rem]">
                 <thead>
                   <tr>
+                    <th scope="col" className="w-16">
+                      <input type="checkbox" className="size-4 accent-primary" aria-label="Selecionar os produtos ativos desta página"
+                        ref={(elemento) => { if (elemento) elemento.indeterminate = itensImpressao.length > 0 && itensImpressao.length < imprimiveis.length; }}
+                        disabled={isFetching || imprimiveis.length === 0} checked={imprimiveis.length > 0 && itensImpressao.length === imprimiveis.length}
+                        onChange={(evento) => setSelecaoImpressao({ pagina: paginaImpressao, ids: evento.target.checked ? imprimiveis.map(({ id }) => id) : [] })} />
+                    </th>
                     <th scope="col" className="w-12"><span className="sr-only">Foto</span></th>
                     {visivel('codigo') && (
                       <th scope="col" className="left-0 z-20 max-sm:shadow-[1px_0_var(--border)]" aria-sort={orderBy === 'codigo' ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
@@ -565,8 +587,18 @@ function ProdutosPage() {
                   {data.items.map((p) => {
                     const fisico = Number(p.saldo_fisico ?? 0);
                     const disponivel = Number(p.saldo_virtual ?? 0);
+                    const podeImprimir = p.situacao === 'A' && !p.excluido_bling_em;
                     return (
                       <tr key={p.id} className="group/row">
+                        <td>
+                          <div className="flex items-center gap-1">
+                            <input type="checkbox" className="size-4 accent-primary" aria-label={'Selecionar produto ' + p.codigo}
+                              disabled={isFetching || !podeImprimir} checked={selecionados.includes(p.id)}
+                              onChange={(evento) => setSelecaoImpressao({ pagina: paginaImpressao, ids: evento.target.checked ? [...selecionados, p.id] : selecionados.filter((id) => id !== p.id) })} />
+                            {podeImprimir && <Button type="button" size="icon" variant="ghost" aria-label={'Imprimir etiqueta ' + p.codigo} disabled={isFetching}
+                              onClick={() => abrirImpressao([p])}><Printer className="size-4" aria-hidden="true" /></Button>}
+                          </div>
+                        </td>
                         <td className="py-2">
                           <Link to="/produtos/$id" params={{ id: p.id }} aria-label={`Ver produto ${p.codigo}`}>
                             {p.imagem_url ? (
@@ -676,6 +708,7 @@ function ProdutosPage() {
                   })}
                 </tbody>
               </table>
+            </div>
             </div>
           )}
         </CardContent>

@@ -10,8 +10,10 @@ import { Label } from '@/components/ui/label';
 import { api } from '@/lib/api';
 import { meQuery } from '@/lib/auth';
 import { type FullPrint, type FullPrinter, printIsPending, printStatuses } from '@/lib/full-printing';
+import { EstudioEtiquetas, type FonteEtiqueta } from '@/components/etiquetas/estudio-etiquetas';
+import { limitePaginasImpressao } from '@/lib/etiquetas';
 
-type LabelBlock = { index: number; sku: string; barcode: string; description: string; quantity: number };
+type LabelBlock = { index: number; sku: string; barcode: string; description: string; quantity: number; zpl: string };
 type Labels = { blocks: LabelBlock[]; totalQuantity: number };
 type PrintRequest = {
   impressoraId: string;
@@ -24,6 +26,8 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
   const { data: me } = useQuery(meQuery);
   const company = me?.empresa_id;
   const base = '/remessas-full/' + remessaId;
+  const [verFila, setVerFila] = useState(false);
+  const [loteLocal, setLoteLocal] = useState<FonteEtiqueta[]>();
   const labels = useQuery({
     queryKey: ['full-labels', company, remessaId],
     queryFn: ({ signal }) => api<Labels>(base + '/etiquetas', { signal }),
@@ -32,13 +36,13 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
   const printers = useQuery({
     queryKey: ['full-printers', company],
     queryFn: ({ signal }) => api<FullPrinter[]>('/impressoras', { signal }),
-    enabled: Boolean(company && labels.data?.blocks.length),
+    enabled: Boolean(company && verFila && labels.data?.blocks.length),
   });
   const historyKey = ['full-prints', company, remessaId] as const;
   const history = useQuery({
     queryKey: historyKey,
     queryFn: ({ signal }) => api<FullPrint[]>(base + '/impressoes', { signal }),
-    enabled: Boolean(company && labels.data?.blocks.length),
+    enabled: Boolean(company && verFila && labels.data?.blocks.length),
     refetchInterval: (query) => query.state.data?.some((job) => printIsPending(job.status)) ? 4_000 : false,
   });
   const [selectedPrinter, setSelectedPrinter] = useState('');
@@ -53,6 +57,14 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
   const choices = chosen.map(({ index }) => ({ index, quantity: Number(selection[index]) }));
   const choicesValid = choices.length > 0 && choices.every(({ quantity }, position) =>
     Number.isInteger(quantity) && quantity >= 1 && quantity <= (chosen[position]?.quantity ?? 0));
+  const totalEscolhido = choices.reduce((soma, { quantity }) => soma + quantity, 0);
+
+  function abrirImpressaoLocal(todas: boolean) {
+    setLoteLocal((todas ? blocks : chosen).map((bloco) => ({
+      id: String(bloco.index), codigo: bloco.sku, descricao: bloco.description, original: bloco.zpl,
+      quantidadeInicial: todas ? bloco.quantity : Number(selection[bloco.index]), quantidadeMaxima: bloco.quantity,
+    })));
+  }
 
   const print = useMutation({
     mutationFn: ({ trabalhoId, ...request }: PrintRequest) => {
@@ -93,30 +105,21 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
         {blocks.length > 0 && (
           <>
             <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-end">
-              <label className="flex flex-col gap-1.5 text-sm font-medium">
-                Impressora
-                <select className="h-10 rounded-md border border-input bg-background px-3 focus-visible:outline-focus" value={printerId} onChange={(event) => setSelectedPrinter(event.target.value)} disabled={!activePrinters.length || print.isPending}>
-                  {!activePrinters.length && <option value="">{printers.isPending ? 'Carregando…' : 'Sem impressora ativa'}</option>}
-                  {activePrinters.map(({ id, nome, padrao }) => <option key={id} value={id}>{nome}{padrao ? ' (padrão)' : ''}</option>)}
-                </select>
-              </label>
-              <Button onClick={() => print.mutate({ impressoraId: printerId })} disabled={!printerId || print.isPending}>
-                <Printer className="size-4" /> Imprimir todas
+              <Button onClick={() => abrirImpressaoLocal(true)} disabled={(labels.data?.totalQuantity ?? 0) > limitePaginasImpressao}>
+                <Printer className="size-4" aria-hidden="true" /> Visualizar todas para imprimir
               </Button>
-              <Button variant="outline" onClick={() => print.mutate({ impressoraId: printerId, selecao: choices })} disabled={!printerId || !choicesValid || print.isPending}>
-                Imprimir selecionadas{choicesValid ? ' (' + choices.reduce((sum, item) => sum + item.quantity, 0) + ')' : ''}
+              <Button variant="outline" onClick={() => abrirImpressaoLocal(false)} disabled={!choicesValid || totalEscolhido > limitePaginasImpressao}>
+                Visualizar seleção{choicesValid ? ' (' + totalEscolhido + ')' : ''}
               </Button>
               <Button asChild variant="outline">
                 <a href={'/api' + base + '/etiquetas/original'} download><Download className="size-4" /> Baixar ZPL original</a>
               </Button>
             </div>
-            {printers.error && <p role="alert" className="text-sm text-danger-fg">{printers.error.message}</p>}
-            {printers.data && !activePrinters.length && <p className="text-sm text-muted-foreground">Peça ao administrador para cadastrar uma impressora desta empresa.</p>}
-            {print.error && <p role="alert" className="text-sm text-danger-fg">{print.error.message}</p>}
-            {print.isPending && <p role="status" className="text-sm text-muted-foreground">Enfileirando impressão…</p>}
+            {(labels.data?.totalQuantity ?? 0) > limitePaginasImpressao && <p className="text-sm text-muted-foreground">Selecione até 500 etiquetas por impressão no navegador.</p>}
+            {loteLocal && <EstudioEtiquetas tipo="full" itens={loteLocal} fechar={() => setLoteLocal(undefined)} />}
             <div className="rounded-md border border-border">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
-                <h3 className="text-sm font-semibold">Prévia dos dados das etiquetas</h3>
+                <h3 className="text-sm font-semibold">Etiquetas da remessa</h3>
                 <Button variant="ghost" size="sm" onClick={() => setSelection(chosen.length === blocks.length ? {} : Object.fromEntries(blocks.map(({ index, quantity }) => [index, String(quantity)])))}>
                   {chosen.length === blocks.length ? 'Limpar seleção' : 'Selecionar todas'}
                 </Button>
@@ -145,7 +148,22 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
                 ))}
               </ul>
             </div>
-            <section className="space-y-3">
+            <details className="space-y-3 rounded-md border p-3" onToggle={(evento) => setVerFila(evento.currentTarget.open)}>
+              <summary className="cursor-pointer text-sm font-medium">Impressão direta por ZPL e histórico da fila</summary>
+              {verFila && <><div className="flex flex-wrap items-end gap-2">
+                <label className="flex flex-col gap-1.5 text-sm font-medium">Impressora da fila
+                  <select className="h-10 rounded-md border border-input bg-background px-3 focus-visible:outline-focus" value={printerId} onChange={(event) => setSelectedPrinter(event.target.value)} disabled={!activePrinters.length || print.isPending}>
+                    {!activePrinters.length && <option value="">{printers.isPending ? 'Carregando…' : 'Sem impressora ativa'}</option>}
+                    {activePrinters.map(({ id, nome, padrao }) => <option key={id} value={id}>{nome}{padrao ? ' (padrão)' : ''}</option>)}
+                  </select>
+                </label>
+                <Button onClick={() => print.mutate({ impressoraId: printerId })} disabled={!printerId || print.isPending}>Enviar todas à fila</Button>
+                <Button variant="outline" onClick={() => print.mutate({ impressoraId: printerId, selecao: choices })} disabled={!printerId || !choicesValid || print.isPending}>Enviar seleção à fila</Button>
+              </div>
+              {printers.error && <p role="alert" className="text-sm text-danger-fg">{printers.error.message}</p>}
+              {printers.data && !activePrinters.length && <p className="text-sm text-muted-foreground">Cadastre uma impressora nas configurações para usar a fila de impressão direta.</p>}
+              {print.error && <p role="alert" className="text-sm text-danger-fg">{print.error.message}</p>}
+              {print.isPending && <p role="status" className="text-sm text-muted-foreground">Enfileirando impressão…</p>}
               <div>
                 <h3 className="text-sm font-semibold">Histórico de impressão</h3>
                 <p className="text-xs text-muted-foreground">O status Enviado indica aceitação dos dados. Confira o papel na impressora.</p>
@@ -179,7 +197,8 @@ export function FullPrintingPanel({ remessaId }: { remessaId: string }) {
                   <Button onClick={() => print.mutate({ impressoraId: printerId, trabalhoId: again.id })} disabled={!printerId || print.isPending}>Confirmar reimpressão</Button>
                 </div>
               )}
-            </section>
+              </>}
+            </details>
           </>
         )}
       </CardContent>

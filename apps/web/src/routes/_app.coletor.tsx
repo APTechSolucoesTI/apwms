@@ -1,9 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { useInfiniteQuery } from '@tanstack/react-query';
-import { ArrowRight, ChevronDown, CircleAlert, ClipboardList, LockKeyhole, Package, ScanLine, Search, X } from 'lucide-react';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { ArrowRight, ChevronDown, CircleAlert, ClipboardList, LockKeyhole, Package, ScanLine, Search, Truck, Warehouse, X } from 'lucide-react';
 import { useState } from 'react';
 import { z } from 'zod';
 import { CarregandoColetor, EstadoColetor } from '@/components/coletor/estado-coletor';
+import { FilaEstoqueColetor, OperacaoEstoqueColetor } from '@/components/coletor/estoque-coletor';
 import { remessaAberta } from '@/components/coletor/separacao';
 import { WizardSeparacao } from '@/components/coletor/wizard-separacao';
 import { Button } from '@/components/ui/button';
@@ -11,9 +12,16 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { StatusBadge } from '@/components/common/status-badge';
 import { ApiError } from '@/lib/api';
+import { meQuery } from '@/lib/auth';
 import { buscarPaginaRemessasFull } from '@/lib/remessas-full';
 
-const parametros = z.object({ remessa: z.uuid().optional().catch(undefined), busca: z.string().max(100).optional().catch(undefined) });
+const parametros = z.object({
+  remessa: z.uuid().optional().catch(undefined),
+  busca: z.string().max(100).optional().catch(undefined),
+  area: z.literal('estoque').optional().catch(undefined),
+  operacao: z.uuid().optional().catch(undefined),
+  produtoId: z.uuid().optional().catch(undefined),
+});
 const formatoData = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short' });
 const tamanhoPagina = 10;
 
@@ -23,8 +31,10 @@ export const Route = createFileRoute('/_app/coletor')({
 });
 
 function ColetorPage() {
-  const { remessa, busca } = Route.useSearch();
+  const { remessa, busca, area, operacao, produtoId } = Route.useSearch();
   const navigate = Route.useNavigate();
+  const usuario = useQuery(meQuery);
+  const estoque = area === 'estoque';
 
   if (remessa) {
     return (
@@ -36,7 +46,43 @@ function ColetorPage() {
     );
   }
 
-  return <FilaRemessas busca={busca ?? ''} buscar={(texto) => void navigate({ search: { busca: texto || undefined }, replace: true })} />;
+  const voltarEstoque = () => void navigate({ search: { area: 'estoque', produtoId }, replace: true });
+  if (estoque && operacao && usuario.data) {
+    return <OperacaoEstoqueColetor key={operacao} id={operacao} empresaId={usuario.data.empresa_id} voltar={voltarEstoque} />;
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-4 sm:space-y-6">
+      <header className="flex items-start gap-3 sm:gap-4">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-primary-strong text-primary-foreground sm:size-12">
+          <ScanLine className="size-6" aria-hidden="true" />
+        </span>
+        <div>
+          <h1 className="text-3xl leading-9 font-bold">Coletor</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Acesse a separação Full ou registre operações de estoque.</p>
+        </div>
+      </header>
+      <nav aria-label="Áreas do coletor" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg border bg-card p-1">
+        <Button asChild variant={estoque ? 'ghost' : 'secondary'} className="min-h-11 px-3 sm:px-4">
+          <Link to="/coletor" search={{ busca }} activeOptions={{ exact: true, includeSearch: true }} aria-current={estoque ? undefined : 'page'}>
+            <Truck className="size-4" aria-hidden="true" /> Remessas Full
+          </Link>
+        </Button>
+        <Button asChild variant={estoque ? 'secondary' : 'ghost'} className="min-h-11 px-3 sm:px-4">
+          <Link to="/coletor" search={{ area: 'estoque', produtoId }} activeOptions={{ exact: true, includeSearch: true }} aria-current={estoque ? 'page' : undefined}>
+            <Warehouse className="size-4" aria-hidden="true" /> Estoque
+          </Link>
+        </Button>
+      </nav>
+      {estoque ? (
+        usuario.data ? <FilaEstoqueColetor key={`${usuario.data.empresa_id}/${produtoId ?? ''}`} empresaId={usuario.data.empresa_id}
+          produtoId={produtoId} abrir={(id) => void navigate({ search: { area: 'estoque', operacao: id, produtoId } })} /> :
+          usuario.isError ? <EstadoColetor erro icon={CircleAlert} titulo="Não foi possível carregar a empresa"
+            descricao="Verifique a conexão e tente novamente."><Button variant="outline" onClick={() => void usuario.refetch()}>Tentar novamente</Button></EstadoColetor> :
+            <CarregandoColetor mensagem="Carregando a empresa ativa…" />
+      ) : <FilaRemessas busca={busca ?? ''} buscar={(texto) => void navigate({ search: { busca: texto || undefined }, replace: true })} />}
+    </div>
+  );
 }
 
 function FilaRemessas({ busca, buscar }: { busca: string; buscar: (texto: string) => void }) {
@@ -54,17 +100,6 @@ function FilaRemessas({ busca, buscar }: { busca: string; buscar: (texto: string
   const acessoNegado = fila.error instanceof ApiError && [401, 403].includes(fila.error.status);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 sm:space-y-6">
-      <header className="flex items-start gap-3 sm:gap-4">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-primary-strong text-primary-foreground sm:size-12">
-          <ScanLine className="size-6" aria-hidden="true" />
-        </span>
-        <div>
-          <h1 className="text-3xl leading-9 font-bold">Coletor</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Escolha uma remessa do Full para separar e conferir os produtos.</p>
-        </div>
-      </header>
-
       <section className="space-y-3" aria-labelledby="remessas-coletor">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 id="remessas-coletor" className="text-xl font-semibold">Fila de separação</h2>
@@ -148,6 +183,5 @@ function FilaRemessas({ busca, buscar }: { busca: string; buscar: (texto: string
           </Button>
         )}
       </section>
-    </div>
   );
 }

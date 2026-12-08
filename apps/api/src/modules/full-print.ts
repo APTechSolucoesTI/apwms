@@ -206,7 +206,7 @@ export function registerFullPrinting(app: FastifyInstance, { db }: Resources) {
     const remessa = await loadRemessa(db, empresaId, id);
     if (!remessa.zpl_original) return { blocks: [], totalQuantity: 0 };
     const { blocks, totalQuantity } = prepareLabels(remessa.zpl_original);
-    return { blocks: blocks.map(({ index, sku, barcode, description, quantity }) => ({ index, sku, barcode, description, quantity })), totalQuantity };
+    return { blocks, totalQuantity };
   });
 
   app.get('/api/remessas-full/:id/impressoes', async (req) => {

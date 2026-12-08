@@ -17,8 +17,8 @@ import {
   type AtualizacaoItem, type ItemSeparacao, type RegistroSeparacao,
 } from './separacao';
 
-type UltimoRegistro = { item: AtualizacaoItem; quantidadeAnterior: number; conferenciaAnterior?: number };
-type Comando = { itemId: string; registro: RegistroSeparacao; operacaoId: string; etapa?: 'separar' | 'conferir' } | { desfazer: UltimoRegistro };
+type UltimoRegistro = { item: AtualizacaoItem; operacaoId: string; quantidadeAnterior: number };
+type Comando = { itemId: string; registro: RegistroSeparacao; operacaoId: string; atualizadoEm: string; etapa: 'separar' | 'conferir' } | { desfazer: UltimoRegistro };
 
 function itensQuery(remessaId: string) {
   return queryOptions({
@@ -48,20 +48,21 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
     retry: (falhas, erro) => falhas === 0 && erro instanceof ApiError && erro.status === 0,
     mutationFn: async (comando: Comando) => {
       if ('desfazer' in comando) {
-        const { item: anterior, quantidadeAnterior, conferenciaAnterior } = comando.desfazer;
+        const { item: anterior, operacaoId } = comando.desfazer;
         const { itens } = await queryClient.fetchQuery(opcoesItens);
         const persistido = itens.find(({ id }) => id === anterior.id);
         if (!persistido || persistido.atualizado_em !== anterior.atualizado_em) {
           throw new ApiError(409, 'item_modificado', 'Este item foi atualizado desde a última leitura. Confira a quantidade atual na lista.');
         }
         return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${anterior.id}/voltar`, {
-          method: 'POST', body: { qtd_coletada: quantidadeAnterior, qtd_conferida_zpl: conferenciaAnterior, atualizado_em: anterior.atualizado_em },
+          method: 'POST', body: { operacaoId },
         });
       }
       const { itemId, registro } = comando;
       return api<{ item: AtualizacaoItem }>(`/api/separacao/item/${itemId}/conferir`, {
         method: 'POST', body: { ok: registro.ok, qtd_coletada: registro.qtdColetada, observacao: registro.observacao,
-          codigo: registro.codigo, manual: registro.manual, componentes: registro.componentes, operacaoId: comando.operacaoId, etapa: comando.etapa },
+          codigo: registro.codigo, localizacao: registro.localizacao, leiturasComponentes: registro.leiturasComponentes,
+          operacaoId: comando.operacaoId, atualizadoEm: comando.atualizadoEm, etapa: comando.etapa },
       });
     },
   });
@@ -69,7 +70,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
   const lista = separacao.data?.itens ?? [];
   const selecionado = lista.find((atual) => atual.id === itemAtivo && !estaConferido(atual));
   const item = selecionado ?? proximoItemPendente(lista);
-  const etapa = item?.codigo_etiqueta_ml ? (Number(item.qtd_coletada) < Number(item.qtd_confirmada) ? 'separar' : 'conferir') : undefined;
+  const etapa = item && Number(item.qtd_coletada) >= Number(item.qtd_confirmada) ? 'conferir' : 'separar';
   const concluidos = lista.filter(estaConferido).length;
   const tituloRemessa = remessa.data?.remessa.id_remessa_ml;
   const bloqueada = Boolean(remessa.data && !remessaAberta(remessa.data.remessa.status_wms));
@@ -83,7 +84,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
     return resultado.isSuccess;
   }
 
-  async function executar(comando: Comando, quantidadeAnterior?: number, conferenciaAnterior?: number) {
+  async function executar(comando: Comando, quantidadeAnterior?: number) {
     if (processando.current || bloqueada || sincronizar) return false;
     processando.current = true;
     setNotificacao(undefined);
@@ -102,7 +103,7 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
         setRevisaoLeitor((revisao) => revisao + 1);
         setNotificacao({ tipo: 'sucesso', texto: 'Última confirmação desfeita.' });
       } else if (comando.registro.ok) {
-        setUltimoRegistro({ item: atualizado, quantidadeAnterior: quantidadeAnterior ?? 0, conferenciaAnterior });
+        setUltimoRegistro({ item: atualizado, operacaoId: comando.operacaoId, quantidadeAnterior: quantidadeAnterior ?? 0 });
         const salvo = itensAtuais.find((linha) => linha.id === atualizado.id);
         if (salvo && estaConferido(salvo)) {
           setItemAtivo(proximoItemPendente(itensAtuais, atualizado.id)?.id);
@@ -122,12 +123,11 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
       return true;
     } catch (falha) {
       tocarLeitura(false);
-      if (falha instanceof ApiError && falha.code === 'item_modificado') {
+      if (falha instanceof ApiError && ['item_modificado', 'item_conferido', 'etapa_alterada'].includes(falha.code)) {
         setUltimoRegistro(undefined);
         setNotificacao({ tipo: 'erro', texto: falha.message });
-      } else if (falha instanceof ApiError && falha.code === 'etapa_alterada') {
-        setNotificacao({ tipo: 'erro', texto: falha.message });
         await atualizarItens();
+        setRevisaoLeitor(revisao => revisao + 1);
       } else if (falha instanceof ApiError && falha.code === 'separacao_fechada') {
         setNotificacao({ tipo: 'erro', texto: 'A remessa foi encerrada para separação. Volte à fila para continuar.' });
         void remessa.refetch();
@@ -205,8 +205,9 @@ export function WizardSeparacao({ remessaId, voltarParaFila }: { remessaId: stri
           {item ? (
             <div className="grid items-start gap-3 sm:gap-4 lg:grid-cols-[1.12fr_1fr]">
               <ProdutoAtual key={`produto-${item.id}`} item={item} indice={lista.indexOf(item) + 1} />
-              <PainelLeitura key={`leitor-${item.id}-${etapa}-${revisaoLeitor}`} item={item} ocupado={gravar.isPending} indisponivel={sincronizar}
-                registrar={(registro) => executar({ itemId: item.id, registro, etapa, operacaoId: crypto.randomUUID() }, Number(item.qtd_coletada), item.qtd_conferida_zpl != null ? Number(item.qtd_conferida_zpl) : undefined)} />
+              <PainelLeitura key={`leitor-${item.id}-${etapa}-${revisaoLeitor}`} item={item} etapa={etapa} ocupado={gravar.isPending} indisponivel={sincronizar}
+                registrar={(registro) => executar({ itemId: item.id, registro, etapa, operacaoId: crypto.randomUUID(), atualizadoEm: item.atualizado_em },
+                  Number(item.qtd_coletada))} />
             </div>
           ) : (
             <EstadoColetor icon={PackageCheck} titulo="Itens separados e conferidos" descricao="Registre a nota fiscal do Full para concluir a conferência.">

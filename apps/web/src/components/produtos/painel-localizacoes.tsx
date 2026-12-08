@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, CheckCircle2, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, MapPin, Plus, ScanLine, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmacaoColetor } from '@/components/coletor/confirmacao-coletor';
 import { Badge } from '@/components/ui/badge';
@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api } from '@/lib/api';
-import { corpoVinculoLocalizacao, lerSaldoDaLocalizacao } from './localizacoes';
+import { corpoVinculoLocalizacao } from './localizacoes';
 
 type LocalizacaoProduto = {
   id: string;
@@ -30,10 +30,9 @@ type LocalizacaoProduto = {
 };
 
 type Formulario = { tipo: 'adicionar' }
-  | { tipo: 'trocar' | 'saldo' | 'remover'; localizacao: LocalizacaoProduto };
+  | { tipo: 'trocar' | 'remover'; localizacao: LocalizacaoProduto };
 
 type Comando = { tipo: 'vincular'; localizacaoId: string; posicaoId?: string }
-  | { tipo: 'saldo'; posicaoId: string; quantidade: number }
   | { tipo: 'principal' | 'remover'; posicaoId: string };
 
 const formatarQuantidade = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format;
@@ -42,17 +41,15 @@ function identificador(localizacao: LocalizacaoProduto) {
   return localizacao.bin_etiqueta || localizacao.bin_codigo || localizacao.localizacao;
 }
 
-export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId: string; empresaId?: string; edicao: boolean }) {
+export function PainelLocalizacoes({ produtoId, empresaId, edicao, podeContar }: { produtoId: string; empresaId?: string; edicao: boolean; podeContar: boolean }) {
   const cache = useQueryClient();
   const endpoint = `/api/produtos/${produtoId}/localizacoes`;
   const [formulario, setFormulario] = useState<Formulario | null>(null);
   const [busca, setBusca] = useState('');
   const [buscaAplicada, setBuscaAplicada] = useState('');
   const [localizacaoId, setLocalizacaoId] = useState('');
-  const [saldo, setSaldo] = useState('');
   const buscaId = useId();
   const selecaoId = useId();
-  const saldoId = useId();
 
   const posicoes = useQuery({
     queryKey: ['produto-localizacoes', produtoId, empresaId],
@@ -71,7 +68,6 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
     mutationFn: (comando: Comando) => {
       if (comando.tipo === 'remover') return api(`${endpoint}/${comando.posicaoId}`, { method: 'DELETE' });
       const body = comando.tipo === 'vincular' ? corpoVinculoLocalizacao(comando.localizacaoId, comando.posicaoId)
-        : comando.tipo === 'saldo' ? { posicaoId: comando.posicaoId, quantidade: comando.quantidade }
         : { posicaoId: comando.posicaoId, principal: true };
       return api(endpoint, { method: 'POST', body });
     },
@@ -86,7 +82,7 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
         cache.invalidateQueries({ queryKey: ['estoque-produtos-sem-localizacao'] }),
       ]);
       setFormulario(null);
-      toast.success(comando.tipo === 'saldo' ? 'Saldo físico registrado.' : comando.tipo === 'remover' ? 'Vínculo removido.' : 'Localizações atualizadas.');
+      toast.success(comando.tipo === 'remover' ? 'Vínculo removido.' : 'Localizações atualizadas.');
     },
   });
 
@@ -95,9 +91,6 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
     setBusca('');
     setBuscaAplicada('');
     setLocalizacaoId('');
-    setSaldo(proximo?.tipo === 'saldo' && proximo.localizacao.quantidade_validada
-      ? String(proximo.localizacao.quantidade).replace('.', ',')
-      : '');
     salvar.reset();
     setFormulario(proximo);
   }
@@ -105,16 +98,18 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
   const localizacoes = posicoes.data?.localizacoes ?? [];
   const idsVinculados = new Set(localizacoes.map((local) => local.bin_id));
   const opcoes = locais.data?.bins.filter((local) => !idsVinculados.has(local.id)) ?? [];
-  const quantidade = lerSaldoDaLocalizacao(saldo);
 
   return (
     <Card>
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <CardTitle className="flex items-center gap-2"><MapPin className="size-5" aria-hidden="true" /> Localizações do produto</CardTitle>
-          <Button asChild variant="ghost" size="sm"><Link to="/estoque">Gerenciar localizações</Link></Button>
+          <div className="flex flex-wrap gap-1">
+            <Button asChild variant="ghost" size="sm"><Link to="/estoque">Gerenciar localizações</Link></Button>
+            {podeContar && <Button asChild variant="outline" size="sm"><Link to="/coletor" search={{ area: 'estoque', produtoId }}><ScanLine className="size-4" aria-hidden="true" /> Contar no coletor</Link></Button>}
+          </div>
         </div>
-        <CardDescription>A quantidade física é registrada individualmente em cada localização.</CardDescription>
+        <CardDescription>Consulte os saldos por localização. Para contagens e movimentações, use o coletor.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         {edicao && !formulario && <Button type="button" variant="outline" size="sm" onClick={() => abrir({ tipo: 'adicionar' })}><Plus className="size-4" aria-hidden="true" /> Vincular localização</Button>}
@@ -168,7 +163,6 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
                   </div>
                   {edicao && <div className="flex flex-wrap items-center gap-1">
                     {!localizacao.principal && <Button type="button" variant="ghost" size="icon" aria-label={`Definir ${tag} como principal`} title="Definir como principal" disabled={salvar.isPending} onClick={() => { abrir(null); salvar.mutate({ tipo: 'principal', posicaoId: localizacao.id }); }}><CheckCircle2 className="size-4" aria-hidden="true" /></Button>}
-                    <Button type="button" variant="ghost" size="icon" aria-label={`Registrar saldo físico em ${tag}`} title="Registrar saldo físico" disabled={salvar.isPending} onClick={() => abrir({ tipo: 'saldo', localizacao })}><Pencil className="size-4" aria-hidden="true" /></Button>
                     {(!localizacao.bin_id || !temEstoque) && <Button type="button" variant="ghost" size="icon" aria-label={`Trocar localização ${tag}`} title="Trocar localização" disabled={salvar.isPending} onClick={() => abrir({ tipo: 'trocar', localizacao })}><ArrowLeftRight className="size-4" aria-hidden="true" /></Button>}
                     {!temEstoque && <Button type="button" variant="ghost" size="icon" className="text-danger-fg" aria-label={`Remover vínculo com ${tag}`} title="Remover vínculo" disabled={salvar.isPending} onClick={() => abrir({ tipo: 'remover', localizacao })}><Trash2 className="size-4" aria-hidden="true" /></Button>}
                   </div>}
@@ -181,18 +175,6 @@ export function PainelLocalizacoes({ produtoId, empresaId, edicao }: { produtoId
                   </dl>
                 ) : <p className="text-xs text-muted-foreground">Saldo físico a conferir.</p>}
 
-                {formulario?.tipo === 'saldo' && formulario.localizacao.id === localizacao.id && (
-                  <form className="space-y-2 border-t pt-3" onSubmit={(event) => {
-                    event.preventDefault();
-                    if (quantidade !== null && !salvar.isPending) salvar.mutate({ tipo: 'saldo', posicaoId: localizacao.id, quantidade });
-                  }}>
-                    <Label htmlFor={saldoId}>Quantidade física contada em {tag}</Label>
-                    <Input id={saldoId} value={saldo} inputMode="decimal" maxLength={24} disabled={salvar.isPending} onChange={(event) => setSaldo(event.target.value)} required />
-                    <p className="text-xs text-muted-foreground">Informe o total contado somente nesta localização. Use 0 quando confirmar que está vazia.</p>
-                    {saldo.trim() && quantidade === null && <p role="alert" className="text-xs text-danger-fg">Informe uma quantidade a partir de zero, com até três casas decimais.</p>}
-                    <div className="flex flex-wrap gap-2"><Button type="submit" size="sm" disabled={salvar.isPending || quantidade === null}>{salvar.isPending ? 'Salvando…' : 'Salvar contagem'}</Button><Button type="button" variant="ghost" size="sm" disabled={salvar.isPending} onClick={() => abrir(null)}>Cancelar</Button></div>
-                  </form>
-                )}
               </li>
             );
           })}

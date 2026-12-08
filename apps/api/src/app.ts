@@ -13,9 +13,11 @@ import { Redis } from 'ioredis';
 import { createQueues } from '@wms/db';
 import { registerBling } from './modules/bling.js';
 import { registerEstoque } from './modules/estoque.js';
+import { registerEstoqueColetor } from './modules/estoque-coletor.js';
 import { registerMl } from './modules/ml.js';
 import { registerFullImport } from './modules/full-import.js';
 import { registerFullPrinting } from './modules/full-print.js';
+import { registerModelosEtiquetas } from './modules/modelos-etiquetas.js';
 import { registerWebhooks } from './modules/webhooks.js';
 import { registerSeparacao } from './modules/separacao.js';
 import { registerAuth } from './modules/auth.js';
@@ -112,9 +114,11 @@ export async function buildApp(config: ApiEnv = readEnv()) {
 
   registerBling(app, r);
   registerEstoque(app, r.db);
+  registerEstoqueColetor(app, r.db);
   registerMl(app, r);
   registerFullImport(app, r);
   registerFullPrinting(app, r);
+  registerModelosEtiquetas(app, r.db);
   registerWebhooks(app, r);
   registerSeparacao(app, r);
   registerAuth(app, r);

@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ApiError, type RequestContext } from '../../src/authz/context.js';
 import { registerEstoque } from '../../src/modules/estoque.js';
+import { registerEstoqueColetor } from '../../src/modules/estoque-coletor.js';
 import { registerBling } from '../../src/modules/bling.js';
 import type { Resources } from '../../src/modules/resources.js';
 
@@ -12,6 +13,7 @@ const url = process.env.WMS_CATALOG_TEST_DATABASE_URL;
 describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
   const empresa = randomUUID();
   const outra = randomUUID();
+  const usuario = randomUUID();
   const app = Fastify();
   const db = createDb(url ?? '');
 
@@ -19,18 +21,22 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
     if (new URL(url!).hostname !== '127.0.0.1') throw new Error('Use um banco descartável em loopback.');
     await migrate(url!);
     await db.insertInto('empresas').values([empresa, outra].map((id) => ({ id, nome: 'Estoque teste', slug: id }))).execute();
+    await db.insertInto('usuarios').values({ id: usuario, nome: 'Operador teste', email: `${usuario}@example.test`, senha_hash: 'teste' }).execute();
     app.addHook('preHandler', async (req) => {
-      req.ctx = { empresaId: req.headers['x-outra'] ? outra : empresa, papel: req.headers['x-leitura'] ? 'operador' : 'admin' } as RequestContext;
+      req.ctx = { empresaId: req.headers['x-outra'] ? outra : empresa, userId: usuario, papel: req.headers['x-leitura'] ? 'operador' : 'admin' } as RequestContext;
     });
     app.setErrorHandler((error, _req, reply) =>
       error instanceof ApiError ? reply.code(error.statusCode).send({ code: error.code }) : reply.send(error),
     );
     registerEstoque(app, db);
+    registerEstoqueColetor(app, db);
     registerBling(app, { db } as Resources);
   }, 30_000);
 
   afterAll(async () => {
     await app.close();
+    await db.deleteFrom('empresas').where('id', 'in', [empresa, outra]).execute();
+    await db.deleteFrom('usuarios').where('id', '=', usuario).execute();
     await db.destroy();
   });
 
@@ -63,7 +69,7 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
       empresa_id: empresa, nome: 'Galpão saldo', tipo: 'Galpão',
     }).returning('id').executeTakeFirstOrThrow();
     const bin = await db.insertInto('estoque_bins').values({
-      empresa_id: empresa, nome: 'Estoque', codigo: 'A-TESTE', local_id: local.id,
+      empresa_id: empresa, nome: 'Estoque', codigo: 'A-TESTE', etiqueta: 'Antiga', local_id: local.id,
     }).returning('id').executeTakeFirstOrThrow();
     const posicao = await db.insertInto('produto_localizacoes').values({
       empresa_id: empresa, produto_id: p.id, localizacao: 'Antiga', quantidade: 25, origem: 'bling',
@@ -137,11 +143,20 @@ describe.skipIf(!url)('endereçamento físico no PostgreSQL', () => {
     const destino = await db.insertInto('estoque_bins').values({ empresa_id: empresa, local_id: local.id, codigo: 'MANUAL-01', nome: 'MANUAL-01', etiqueta: 'MANUAL-01' }).returning('id').executeTakeFirstOrThrow();
     const rota = `/api/produtos/${produto.id}/localizacoes`;
     const chamada = (payload: object) => app.inject({ method: 'POST', url: rota, payload });
+    async function contar(quantidade: number) {
+      const id = randomUUID();
+      const base = '/api/estoque/operacoes-coletor';
+      const criar = (url: string, payload: object) => app.inject({ method: 'POST', url, payload });
+      expect((await criar(base, { id, tipo: 'inventario', produtoId: produto.id, destinoId: principal.bin_id })).statusCode).toBe(201);
+      expect((await criar(`${base}/${id}/leituras`, { etapa: 0, codigo: 'AUTO-01' })).statusCode).toBe(200);
+      expect((await criar(`${base}/${id}/leituras`, { etapa: 1, codigo: 'V-123' })).statusCode).toBe(200);
+      expect((await criar(`${base}/${id}/concluir`, { quantidade })).statusCode).toBe(200);
+    }
     expect((await chamada({ bin_id: principal.bin_id! })).statusCode).toBe(200);
     expect((await app.inject(rota)).json().localizacoes[0].origem).toBe('bling');
-    expect((await chamada({ posicaoId: principal.id, quantidade: 3 })).statusCode).toBe(200);
+    await contar(3);
     expect((await chamada({ posicaoId: principal.id, bin_id: destino.id })).statusCode).toBe(409);
-    expect((await chamada({ posicaoId: principal.id, quantidade: 0 })).statusCode).toBe(200);
+    await contar(0);
     expect((await chamada({ posicaoId: principal.id, bin_id: destino.id })).statusCode).toBe(200);
     await sql`select sincronizar_localizacao_bling(${empresa}::uuid, ${produto.id}::uuid)`.execute(db);
     expect((await app.inject(rota)).json().localizacoes).toMatchObject([{ id: principal.id, bin_etiqueta: 'MANUAL-01', quantidade: '0', origem: 'wms' }]);
